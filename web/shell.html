@@ -28,44 +28,70 @@
   .vol-wrap { display: inline-flex; align-items: center; gap: 4px; color: #cfd6e4; }
   .vol-wrap input[type=range] { width: 58px; accent-color: var(--accent); cursor: pointer; }
   #mute-btn { padding: 4px 8px; min-width: 32px; background: #1e2738; }
-  #menu { position: fixed; right: 8px; z-index: 4; display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 10px;
-    background: #141418; border: 1px solid #2a2a33; border-radius: 8px; max-height: 70vh; overflow-y: auto; }
+  #menu { position: fixed; right: 8px; z-index: 4; display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 10px 12px;
+    background: rgba(20, 21, 27, 0.97); border: 1px solid #2e3240; border-radius: 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55); max-height: 75vh; min-width: 220px; overflow-y: auto; }
   #menu[hidden] { display: none; }
+  .menu-sec { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #7f8ca6; margin-top: 6px; padding-top: 6px; border-top: 1px solid #262a36; }
+  .menu-sec:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+  #toast { position: fixed; top: 14px; left: 50%; transform: translateX(-50%) translateY(-10px); z-index: 12; pointer-events: none;
+    background: rgba(18, 20, 28, 0.92); color: #eef2fa; border: 1px solid rgba(232, 185, 84, 0.45); border-radius: 999px;
+    padding: 7px 16px; font-size: 12.5px; font-weight: 600; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+    opacity: 0; transition: opacity .18s ease, transform .18s ease; }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   body.touch #menu button, body.touch #menu select { padding: 8px 12px; font-size: 14px; }
   #overlay { position: fixed; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center;
     background: radial-gradient(ellipse at 50% 25%, rgba(44, 34, 18, 0.85), rgba(8, 8, 12, 0.96)); padding: 16px; overflow-y: auto; }
-  #panel { display: flex; flex-direction: column; align-items: stretch; gap: 14px; width: 100%; max-width: 560px;
-    background: rgba(20, 20, 26, 0.94); border: 1px solid #2e313d; border-radius: 14px; padding: 24px 26px;
+  #panel { display: flex; flex-direction: column; align-items: stretch; gap: 13px; width: 100%; max-width: 580px;
+    background: rgba(20, 20, 26, 0.95); border: 1px solid #2e313d; border-radius: 14px; padding: 22px 24px;
     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65); text-align: left; }
   .l-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
   .l-title { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: 0.02em; color: #fff; }
   .l-sub { margin: 4px 0 0; font-size: 12px; color: #9aa4b8; }
   .l-badge { font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px; background: rgba(232, 185, 84, 0.14);
     color: var(--accent); border: 1px solid rgba(232, 185, 84, 0.35); white-space: nowrap; }
-  .dropzone { border: 1.5px dashed #3c465e; border-radius: 10px; padding: 14px 16px; background: rgba(255,255,255,0.02);
+  .dropzone { border: 1.5px dashed #3c465e; border-radius: 10px; padding: 12px 14px; background: rgba(255,255,255,0.02);
     display: flex; align-items: center; justify-content: space-between; gap: 12px; transition: border-color .15s, background .15s; cursor: pointer; }
   .dropzone.ready { border-color: #48a868; border-style: solid; background: rgba(72, 168, 104, 0.08); }
   .dropzone.drag { border-color: var(--accent); background: rgba(232, 185, 84, 0.12); }
   .dz-info { min-width: 0; }
   .dz-title { font-weight: 600; color: #eef2fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .dz-meta { font-size: 12px; color: #98a2b3; margin-top: 2px; }
+  .l-resume-card { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px;
+    background: rgba(42, 58, 85, 0.32); border: 1px solid #354766; }
+  .l-resume-card[hidden] { display: none; }
+  .l-resume-thumb { width: 72px; height: 50px; border-radius: 6px; object-fit: cover; background: #0c0d12; border: 1px solid #2e3444; flex-shrink: 0; }
+  .l-resume-info { flex: 1; min-width: 0; }
+  .l-resume-title { font-weight: 600; font-size: 13px; color: #fff; }
+  .l-resume-meta { font-size: 11.5px; color: #9aa8c2; margin-top: 2px; }
   .l-actions { display: flex; flex-wrap: wrap; gap: 10px; }
-  .btn-primary { flex: 1; min-width: 160px; padding: 11px 18px; font-size: 14px; font-weight: 700;
+  .btn-primary { flex: 1; min-width: 150px; padding: 11px 16px; font-size: 14px; font-weight: 700;
     background: linear-gradient(180deg, #e8b954, #c9942c); color: #12100a; border-radius: 8px; }
-  .btn-secondary { flex: 1; min-width: 160px; padding: 11px 16px; font-size: 14px; font-weight: 600;
+  .btn-secondary { flex: 1; min-width: 150px; padding: 11px 14px; font-size: 13.5px; font-weight: 600;
     background: #24324a; color: #eef2fa; border: 1px solid #384c6e; border-radius: 8px; }
-  .l-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; padding-top: 4px; border-top: 1px solid #262934; }
+  .l-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding-top: 8px; border-top: 1px solid #262934; }
   .l-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #98a2b3; }
   .l-field select { width: 100%; }
+  .l-state-row { display: flex; gap: 6px; }
+  .l-state-row button:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .l-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12px; color: #8c96aa; }
-  #help { margin: 0; line-height: 1.5; color: #e8c37a; font-size: 12px; }
-  #controls-modal { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center;
-    background: rgba(0, 0, 0, 0.72); padding: 16px; }
-  #controls-modal[hidden] { display: none; }
-  .cm-box { background: #161820; border: 1px solid #2e3240; border-radius: 12px; padding: 20px 22px; max-width: 460px; width: 100%; }
+  #help { margin: 0; line-height: 1.5; color: #f0c97a; background: rgba(232, 185, 84, 0.08); border: 1px solid rgba(232, 185, 84, 0.28); border-radius: 8px; padding: 8px 10px; font-size: 12px; }
+  #controls-modal, #saves-modal { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center;
+    background: rgba(0, 0, 0, 0.74); padding: 16px; }
+  #controls-modal[hidden], #saves-modal[hidden] { display: none; }
+  .cm-box { background: #161820; border: 1px solid #2e3240; border-radius: 12px; padding: 20px 22px; max-width: 520px; width: 100%; max-height: 88vh; overflow-y: auto; }
   .cm-box h3 { margin: 0 0 10px; font-size: 16px; color: #fff; }
   .cm-grid { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 12px; margin-bottom: 14px; }
   .cm-grid kbd { background: #262b38; border: 1px solid #3a4154; border-radius: 4px; padding: 1px 6px; font-family: ui-monospace, monospace; color: #e8b954; }
+  .slot-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+  .slot-card { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; background: #1c1f2b; border: 1px solid #2b3040; }
+  .slot-thumb { width: 76px; height: 52px; border-radius: 5px; object-fit: cover; background: #0c0d12; border: 1px solid #2a2f3d; flex-shrink: 0; display: flex; align-items: center; justify-content: center; color: #566078; font-size: 11px; }
+  .slot-info { flex: 1; min-width: 0; }
+  .slot-name { font-weight: 600; font-size: 13px; color: #eef2fa; }
+  .slot-meta { font-size: 11.5px; color: #919eb6; margin-top: 2px; }
+  .slot-btns { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; }
+  .slot-btns button { padding: 4px 8px; font-size: 11.5px; }
+  .btn-danger { background: #4a2328; color: #f6c4c8; }
+  .mc-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid #262a36; margin-bottom: 12px; font-size: 12px; color: #9aa8c2; }
   .controls { display: none; }
   body.touch { overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none; }
   body.touch #bar { flex-wrap: nowrap; overflow-x: auto; gap: 8px; padding: 4px 8px calc(4px + env(safe-area-inset-bottom)); touch-action: pan-x; scrollbar-width: none; }
@@ -162,13 +188,15 @@
 </div>
 <div id="bar"><span id="status">Loading…</span><span id="stats"></span>
   <span class="vol-wrap host-only" title="Audio volume"><button id="mute-btn" type="button" aria-label="Mute">🔊</button><input id="volume" type="range" min="0" max="100" value="85" aria-label="Volume"></span>
+  <button id="saves-btn" class="host-only" type="button" disabled title="Save &amp; load state slots (F5 Quick Save · F8 Quick Load)">Saves</button>
   <button id="controls-help-btn" type="button" title="Keyboard & gamepad controls">Controls</button>
   <button id="report" type="button" hidden title="Copy what the game printed when it stopped, to paste into an issue">Copy report</button>
   <button id="invite" class="host-only" type="button" disabled title="Make a room and copy a link that lets a friend watch and play as player 2">Invite</button>
   <button id="menu-toggle" type="button" aria-expanded="false" aria-controls="menu">Menu ▴</button>
   <button id="fullscreen" type="button" title="Fullscreen (Alt+Enter or double click)">Fullscreen</button></div>
 <div id="menu" hidden>
-  <select id="scale" class="host-only" aria-label="Resolution" title="Internal resolution, the page reloads to apply it">
+  <div class="menu-sec host-only">Display</div>
+  <select id="scale" class="host-only" aria-label="Resolution" title="Internal resolution, reloads to apply while running">
     <option value="1">1× Native (PS2)</option>
     <option value="2">2× HD (1280×896)</option>
     <option value="3">3× HD (1920×1344)</option>
@@ -177,6 +205,16 @@
     <option value="4:3">4:3 (Default)</option>
     <option value="16:9">16:9 Widescreen</option>
   </select>
+  <label id="smooth-label" class="host-only" title="Smooth PS2 TV/Component video scaling"><input id="smooth-video" type="checkbox" disabled> PS2 video filter</label>
+  <label id="aa-label" class="host-only" title="Optional post-process edge antialiasing (FXAA)"><input id="aa" type="checkbox" disabled> Smooth edges</label>
+  <label id="sharpen-label" class="host-only" title="Optional contrast-adaptive sharpening (CAS)"><input id="sharpen" type="checkbox" disabled> Crisp sharpen</label>
+  <div class="menu-sec host-only">Save / Load</div>
+  <button id="save-state" class="host-only" type="button" disabled title="Quick save to Slot 0 (F5)">Quick save (F5)</button>
+  <button id="load-state" class="host-only" type="button" disabled title="Quick load from Slot 0 (F8)">Quick load (F8)</button>
+  <button id="manage-saves" class="host-only" type="button" disabled title="Open 4-slot Save Manager &amp; PS2 Memory Card">Manage saves…</button>
+  <input id="import-state-file" type="file" accept=".state" hidden>
+  <input id="import-file" type="file" accept=".ps2" hidden>
+  <div class="menu-sec">Controls</div>
   <select id="key-preset" aria-label="Keyboard layout" title="Switch between modern WASD+Mouse GTA controls and classic layout">
     <option value="modern">Keys: GTA Modern (WASD)</option>
     <option value="classic">Keys: Classic (IJKL/ZXAS)</option>
@@ -186,20 +224,11 @@
   </select>
   <button id="mouse-look-btn" type="button" title="Lock pointer for 360° mouse camera (or press M, Esc to unlock)">Mouse look (M)</button>
   <label id="invert-label" title="Invert vertical camera axis for mouse, keyboard, and gamepad"><input id="invert-y" type="checkbox"> Invert camera Y</label>
-  <button id="save-state" class="host-only" type="button" disabled title="Save the game to this device">Save state</button>
-  <button id="load-state" class="host-only" type="button" disabled title="Load the quick save from this device">Load state</button>
-  <button id="export-state" class="host-only" type="button" title="Download the quick save as a .state file">Export state</button>
-  <button id="import-state" class="host-only" type="button" title="Make a .state file the quick save">Import state</button>
-  <input id="import-state-file" type="file" accept=".state" hidden>
-  <label id="smooth-label" class="host-only" title="Smooth PS2 TV/Component video scaling"><input id="smooth-video" type="checkbox" disabled> PS2 video filter</label>
-  <label id="aa-label" class="host-only" title="Optional post-process edge antialiasing (FXAA)"><input id="aa" type="checkbox" disabled> Smooth edges</label>
-  <label id="sharpen-label" class="host-only" title="Optional contrast-adaptive sharpening (CAS)"><input id="sharpen" type="checkbox" disabled> Crisp sharpen</label>
+  <div class="menu-sec">Tools</div>
   <label id="stats-label"><input id="stats-toggle" type="checkbox"> Show stats</label>
   <button id="controls-toggle" type="button" hidden>Hide controls</button>
-  <button id="export-card" class="host-only" type="button" title="Download the memory card in slot 1 as a .ps2 file">Export card</button>
-  <button id="import-card" class="host-only" type="button" title="Put a .ps2 memory card file in slot 1">Import card</button>
-  <input id="import-file" type="file" accept=".ps2" hidden>
 </div>
+<div id="toast" role="status" aria-live="polite"></div>
 <button id="exit-fullscreen" type="button">Exit fullscreen</button>
 <div id="overlay">
   <div id="panel">
@@ -218,6 +247,14 @@
       <button id="iso-browse" type="button">Browse ISO…</button>
       <input id="iso-file" type="file" accept=".iso,.bin,.img" hidden>
     </div>
+    <div id="l-resume-card" class="l-resume-card" hidden>
+      <img id="l-resume-thumb" class="l-resume-thumb" alt="Saved frame preview" hidden>
+      <div class="l-resume-info">
+        <div class="l-resume-title" id="l-resume-title">Browser Save Ready</div>
+        <div class="l-resume-meta" id="l-resume-meta"></div>
+      </div>
+      <button id="l-continue-btn" class="btn-primary" style="flex:0 0 auto;min-width:auto;padding:8px 14px;font-size:13px" disabled>Continue</button>
+    </div>
     <p id="help" hidden></p>
     <div class="l-actions">
       <button id="start" class="btn-primary" disabled>Loading…</button>
@@ -230,8 +267,14 @@
       <label class="l-field">Aspect Ratio
         <select id="l-aspect"><option value="4:3">4:3 Original (Circular Radar)</option><option value="16:9">16:9 Widescreen</option></select>
       </label>
+      <label class="l-field">Keyboard Layout
+        <select id="l-keys"><option value="modern">GTA Modern (WASD + Mouse)</option><option value="classic">Classic (IJKL / ZXAS)</option></select>
+      </label>
       <label class="l-field">Optional Save State (.state)
-        <button id="l-state-pick" type="button" style="width:100%;padding:5px 8px">Load .state file…</button>
+        <div class="l-state-row">
+          <button id="l-state-pick" type="button" style="padding:5px 8px">Load .state file…</button>
+          <button id="l-state-clear" type="button" hidden title="Clear selected .state file" style="padding:5px 8px;background:#3a2830">×</button>
+        </div>
         <input id="l-state-file" type="file" accept=".state" hidden>
       </label>
     </div>
@@ -239,6 +282,23 @@
       <span id="l-pad-status">Keyboard ready · Connect any USB/Bluetooth gamepad</span>
       <button id="l-controls-btn" type="button" style="padding:4px 10px;font-size:12px">Controls</button>
     </div>
+  </div>
+</div>
+<div id="saves-modal" hidden>
+  <div class="cm-box">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px">
+      <h3 style="margin:0">Save &amp; Load States</h3>
+      <span style="font-size:11.5px;color:#919eb6">F5 Quick Save · F8 Quick Load</span>
+    </div>
+    <div id="slot-list" class="slot-list"></div>
+    <div class="mc-bar">
+      <span>PS2 Memory Card (Slot 1 · Auto-saved)</span>
+      <div style="display:flex;gap:6px">
+        <button id="export-card" type="button" title="Download the memory card in slot 1 as a .ps2 file">Export .ps2</button>
+        <button id="import-card" type="button" title="Replace slot 1 with a .ps2 memory card file">Import .ps2</button>
+      </div>
+    </div>
+    <button id="saves-close" type="button" style="width:100%;padding:8px">Close</button>
   </div>
 </div>
 <div id="controls-modal" hidden>
@@ -264,6 +324,7 @@
       <kbd>C / B</kbd><span>L3 (Crouch / Horn) · R3 (Look Behind / Sub-mission)</span>
       <kbd>Enter / P</kbd><span>Start (Pause Menu / Map)</span>
       <kbd>V / Backspace</kbd><span>Select (Change Camera View)</span>
+      <kbd>F5 / F8</kbd><span>Quick Save / Quick Load (Slot 0)</span>
       <kbd>Alt+Enter</kbd><span>Toggle Fullscreen</span>
     </div>
     <div id="cm-grid-classic" class="cm-grid" hidden>
@@ -277,6 +338,7 @@
       <kbd>1 / 2</kbd><span>L2 / R2 (Look Left / Right, Weapon)</span>
       <kbd>Enter</kbd><span>Start (Pause Menu / Map)</span>
       <kbd>Backspace</kbd><span>Select (Camera Mode)</span>
+      <kbd>F5 / F8</kbd><span>Quick Save / Quick Load (Slot 0)</span>
       <kbd>F</kbd><span>Toggle Fullscreen</span>
     </div>
     <p style="margin:0 0 12px;font-size:12px;color:#98a2b3">Standard USB/Bluetooth PlayStation &amp; Xbox controllers work automatically with radial deadzone, analog sticks, pressure-sensitive buttons, and dual-motor rumble.</p>
@@ -286,12 +348,21 @@
 <template id="engine">{{{ SCRIPT }}}</template>
 <script>
 const statusEl = document.getElementById('status');
+const toastEl = document.getElementById('toast');
 const CARD_DIR = '/memcard', CARD_FILE = '/memcard/Mcd001.ps2', CARD_BYTES = 8650752;
-let noteTimer = 0, noteRestore = '';
+let noteTimer = 0, noteRestore = '', toastTimer = 0;
+function showToast(text, ms = 2600) {
+  if (!toastEl) return;
+  clearTimeout(toastTimer);
+  toastEl.textContent = text;
+  toastEl.classList.add('show');
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
+}
 function note(text) {
   if (!noteTimer) noteRestore = statusEl.textContent;
   clearTimeout(noteTimer);
   statusEl.textContent = text;
+  showToast(text);
   noteTimer = setTimeout(() => {
     statusEl.textContent = noteRestore;
     noteTimer = 0;
@@ -478,10 +549,17 @@ if (!scale) {
 scale = ['1', '2', '3'].includes(scale) ? scale : '1';
 scaleSelect.value = scale;
 scaleSelect.addEventListener('change', () => {
-  try { localStorage.setItem('ps2web-scale', scaleSelect.value); } catch (e) {}
-  const url = new URL(location.href);
-  url.searchParams.delete('PS2_SCALE');
-  location.href = url.href;
+  scale = scaleSelect.value;
+  try { localStorage.setItem('ps2web-scale', scale); } catch (e) {}
+  if (typeof lScale !== 'undefined' && lScale) lScale.value = scale;
+  if (typeof Module !== 'undefined' && Module.running) {
+    const url = new URL(location.href);
+    url.searchParams.delete('PS2_SCALE');
+    location.href = url.href;
+    return;
+  }
+  if (typeof Module !== 'undefined' && Module.ENV) Module.ENV.PS2_SCALE = scale;
+  if (typeof reloadVideoPrefsForScale === 'function') reloadVideoPrefsForScale();
 });
 
 const aspectSelect = document.getElementById('aspect');
@@ -493,25 +571,40 @@ aspect = aspect === '16:9' ? '16:9' : '4:3';
 aspectSelect.value = aspect;
 document.body.classList.toggle('wide', aspect === '16:9');
 aspectSelect.addEventListener('change', () => {
-  try { localStorage.setItem('ps2web-aspect', aspectSelect.value); } catch (e) {}
-  const url = new URL(location.href);
-  url.searchParams.delete('aspect');
-  location.href = url.href;
+  aspect = aspectSelect.value === '16:9' ? '16:9' : '4:3';
+  try { localStorage.setItem('ps2web-aspect', aspect); } catch (e) {}
+  document.body.classList.toggle('wide', aspect === '16:9');
+  if (typeof lAspect !== 'undefined' && lAspect) lAspect.value = aspect;
+  if (typeof Module !== 'undefined' && Module.running) {
+    const url = new URL(location.href);
+    url.searchParams.delete('aspect');
+    location.href = url.href;
+    return;
+  }
+  if (typeof rebuildArgs === 'function') rebuildArgs();
 });
 
-// One quick save per player URL, kept in this browser's IndexedDB. The state
-// file itself is captured by the emulation thread, so saving never pauses it
-// mid-instruction.
+// Multi-slot save manager (Quick Save + Slots 1-3) kept in IndexedDB.
+// Slot 0 uses the original key for full backwards compatibility with existing quick saves.
 const saveStateButton = document.getElementById('save-state');
 const loadStateButton = document.getElementById('load-state');
+const savesBtn = document.getElementById('saves-btn');
+const manageSavesBtn = document.getElementById('manage-saves');
+const savesModal = document.getElementById('saves-modal');
+const slotListEl = document.getElementById('slot-list');
+const importStateInput = document.getElementById('import-state-file');
 const STATE_FILE = '/quicksave.state';
-let stateBusy = false, statePending = null;
+const SLOT_NAMES = ['Quick Save (F5 / F8)', 'Slot 1', 'Slot 2', 'Slot 3'];
+let stateBusy = false, statePending = null, importTargetSlot = 0;
 
 function stateKey() {
   return location.pathname + '|' + new URL(Module.discUrl, location.href).href;
 }
+function slotKey(slot) {
+  return slot ? (stateKey() + '#' + slot) : stateKey();
+}
 
-function stateSlot(value) {
+function stateSlot(slot, value) {
   return new Promise((resolve, reject) => {
     const open = indexedDB.open('ps2-player-quicksave', 1);
     open.onupgradeneeded = () => open.result.createObjectStore('slots');
@@ -519,14 +612,37 @@ function stateSlot(value) {
     open.onblocked = () => reject(new Error('Close other player tabs and try again.'));
     open.onsuccess = () => {
       const db = open.result;
-      // A put commits atomically: a failed write preserves the previous save.
-      const transaction = db.transaction('slots', value === undefined ? 'readonly' : 'readwrite');
+      const mode = value === undefined ? 'readonly' : 'readwrite';
+      const transaction = db.transaction('slots', mode);
       const store = transaction.objectStore('slots');
-      const request = value === undefined ? store.get(stateKey()) : store.put(value, stateKey());
+      const key = slotKey(slot);
+      const request = value === undefined ? store.get(key) : (value === null ? store.delete(key) : store.put(value, key));
       transaction.oncomplete = () => { db.close(); resolve(request.result); };
       transaction.onabort = () => { db.close(); reject(transaction.error || new Error('Browser storage write failed.')); };
     };
   });
+}
+
+async function listAllSlots() {
+  const out = [];
+  for (let i = 0; i < SLOT_NAMES.length; ++i) {
+    try { out.push(await stateSlot(i)); } catch (e) { out.push(null); }
+  }
+  return out;
+}
+
+function captureThumb() {
+  try {
+    if (!canvas.width || !canvas.height) return '';
+    const off = document.createElement('canvas');
+    off.width = 240;
+    off.height = 168;
+    const ctx = off.getContext('2d');
+    ctx.drawImage(canvas, 0, 0, off.width, off.height);
+    return off.toDataURL('image/jpeg', 0.72);
+  } catch (e) {
+    return '';
+  }
 }
 
 async function stateDigest(bytes) {
@@ -547,40 +663,45 @@ function requestState(loading) {
 
 function setStateBusy(busy) {
   stateBusy = busy;
-  saveStateButton.disabled = loadStateButton.disabled = busy || !Module.running;
+  const off = busy || !Module.running;
+  saveStateButton.disabled = loadStateButton.disabled = savesBtn.disabled = manageSavesBtn.disabled = off;
 }
 
-async function saveState() {
+async function saveState(slot = 0) {
   if (stateBusy || !Module.running) return;
   setStateBusy(true);
-  note('Saving…');
+  note('Saving ' + SLOT_NAMES[slot] + '…');
   try {
+    const thumb = captureThumb();
     await requestState(false);
     const bytes = FS.readFile(STATE_FILE);
-    const record = { bytes, digest: await stateDigest(bytes), savedAt: Date.now() };
-    await stateSlot(record);
-    note('Saved ' + new Date(record.savedAt).toLocaleString());
+    const record = { bytes, digest: await stateDigest(bytes), savedAt: Date.now(), scale, thumb };
+    await stateSlot(slot, record);
+    note('Saved ' + SLOT_NAMES[slot] + ' · ' + new Date(record.savedAt).toLocaleTimeString());
+    if (!savesModal.hidden) renderSaveSlots();
   } catch (error) {
-    note(error.name === 'QuotaExceededError' ? 'Not enough device storage. Your previous quick save is unchanged.' : error.message);
+    note(error.name === 'QuotaExceededError' ? 'Not enough device storage. Your previous save is unchanged.' : error.message);
   } finally {
     try { FS.unlink(STATE_FILE); } catch (e) {}
     setStateBusy(false);
   }
 }
 
-async function loadState() {
+async function loadState(slot = 0) {
   if (stateBusy || !Module.running) return;
   setStateBusy(true);
-  note('Loading quick save…');
+  note('Loading ' + SLOT_NAMES[slot] + '…');
   try {
-    const record = await stateSlot();
-    if (!record) throw new Error('No quick save yet.');
+    const record = await stateSlot(slot);
+    if (!record) throw new Error('No save in ' + SLOT_NAMES[slot] + ' yet.');
     if (!(record.bytes instanceof Uint8Array) || (record.digest && await stateDigest(record.bytes) !== record.digest)) {
-      throw new Error('The quick save is damaged. It has not been loaded.');
+      throw new Error('That save is damaged and was not loaded.');
     }
     FS.writeFile(STATE_FILE, record.bytes);
     await requestState(true);
-    note('Quick save loaded.');
+    savesModal.hidden = true;
+    setMenu(false);
+    note('Loaded ' + SLOT_NAMES[slot]);
   } catch (error) {
     note(error.message);
   } finally {
@@ -589,31 +710,104 @@ async function loadState() {
   }
 }
 
-saveStateButton.addEventListener('click', saveState);
-loadStateButton.addEventListener('click', loadState);
-document.getElementById('export-state').addEventListener('click', async () => {
+async function exportState(slot = 0) {
   try {
-    const record = await stateSlot();
-    if (!record) throw new Error('No quick save yet.');
+    const record = await stateSlot(slot);
+    if (!record) throw new Error('No save in ' + SLOT_NAMES[slot] + ' yet.');
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([record.bytes], { type: 'application/octet-stream' }));
-    link.download = 'quicksave-' + new Date(record.savedAt).toISOString().replace(/[:.]/g, '-') + '.state';
+    link.download = 'gtasa-slot' + slot + '-' + new Date(record.savedAt).toISOString().replace(/[:.]/g, '-') + '.state';
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 10000);
   } catch (error) {
     note(error.message);
   }
-});
-const importStateInput = document.getElementById('import-state-file');
-document.getElementById('import-state').addEventListener('click', () => importStateInput.click());
+}
+
+async function deleteState(slot) {
+  if (!confirm('Delete ' + SLOT_NAMES[slot] + '?')) return;
+  try {
+    await stateSlot(slot, null);
+    note('Deleted ' + SLOT_NAMES[slot]);
+    renderSaveSlots();
+  } catch (error) {
+    note(error.message);
+  }
+}
+
+async function renderSaveSlots() {
+  const slots = await listAllSlots();
+  slotListEl.innerHTML = '';
+  slots.forEach((rec, i) => {
+    const card = document.createElement('div');
+    card.className = 'slot-card';
+    if (rec && rec.thumb) {
+      const img = document.createElement('img');
+      img.className = 'slot-thumb';
+      img.src = rec.thumb;
+      img.alt = SLOT_NAMES[i];
+      card.appendChild(img);
+    } else {
+      const ph = document.createElement('div');
+      ph.className = 'slot-thumb';
+      ph.textContent = rec ? (rec.scale ? rec.scale + '×' : 'Saved') : 'Empty';
+      card.appendChild(ph);
+    }
+    const info = document.createElement('div');
+    info.className = 'slot-info';
+    const name = document.createElement('div');
+    name.className = 'slot-name';
+    name.textContent = SLOT_NAMES[i];
+    const meta = document.createElement('div');
+    meta.className = 'slot-meta';
+    meta.textContent = rec
+      ? new Date(rec.savedAt).toLocaleString() + ' · ' + (rec.bytes.length / 1048576).toFixed(1) + ' MB' + (rec.scale ? ' · ' + rec.scale + '×' : '')
+      : 'Empty slot';
+    info.appendChild(name);
+    info.appendChild(meta);
+    card.appendChild(info);
+    const btns = document.createElement('div');
+    btns.className = 'slot-btns';
+    const mk = (label, fn, disabled, cls) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      if (disabled) b.disabled = true;
+      if (cls) b.className = cls;
+      b.addEventListener('click', fn);
+      btns.appendChild(b);
+    };
+    mk('Save', () => saveState(i), stateBusy || !Module.running);
+    mk('Load', () => loadState(i), !rec || stateBusy || !Module.running);
+    mk('Export', () => exportState(i), !rec);
+    mk('Import', () => { importTargetSlot = i; importStateInput.click(); }, false);
+    if (rec) mk('×', () => deleteState(i), false, 'btn-danger');
+    card.appendChild(btns);
+    slotListEl.appendChild(card);
+  });
+}
+
+function openSavesModal() {
+  setMenu(false);
+  savesModal.hidden = false;
+  renderSaveSlots();
+}
+
+saveStateButton.addEventListener('click', () => saveState(0));
+loadStateButton.addEventListener('click', () => loadState(0));
+savesBtn.addEventListener('click', openSavesModal);
+manageSavesBtn.addEventListener('click', openSavesModal);
+document.getElementById('saves-close').addEventListener('click', () => { savesModal.hidden = true; });
+savesModal.addEventListener('click', (e) => { if (e.target === savesModal) savesModal.hidden = true; });
 importStateInput.addEventListener('change', async () => {
   const file = importStateInput.files[0];
   importStateInput.value = '';
   if (!file) return;
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    await stateSlot({ bytes, digest: await stateDigest(bytes), savedAt: Date.now() });
-    note('Imported ' + file.name + ' as the quick save. Load state to use it.');
+    await stateSlot(importTargetSlot, { bytes, digest: await stateDigest(bytes), savedAt: Date.now(), scale });
+    note('Imported ' + file.name + ' into ' + SLOT_NAMES[importTargetSlot]);
+    if (!savesModal.hidden) renderSaveSlots();
   } catch (error) {
     note(error.name === 'QuotaExceededError' ? 'Not enough device storage.' : error.message);
   }
@@ -627,20 +821,25 @@ const aaLabel = document.getElementById('aa-label');
 const sharpenInput = document.getElementById('sharpen');
 const sharpenLabel = document.getElementById('sharpen-label');
 let smoothVideo = true, aa = false, sharpen = false;
-try {
-  const sm = localStorage.getItem('ps2web-smooth-v2-s' + scale);
-  if (sm !== null) smoothVideo = sm === '1';
-  const sa = localStorage.getItem('ps2web-aa-v2-s' + scale);
-  if (sa !== null) aa = sa === '1';
-  const ss = localStorage.getItem('ps2web-sharpen-v2-s' + scale);
-  if (ss !== null) sharpen = ss === '1';
-} catch (e) {}
-smoothInput.checked = smoothVideo;
-aaInput.checked = aa;
-sharpenInput.checked = sharpen;
-function applyVideo() {
-  if (Module._ps2web_video_options) Module._ps2web_video_options((aa ? 1 : 0) | (sharpen ? 2 : 0) | (smoothVideo ? 4 : 0));
+function reloadVideoPrefsForScale() {
+  smoothVideo = true; aa = false; sharpen = false;
+  try {
+    const sm = localStorage.getItem('ps2web-smooth-v2-s' + scale);
+    if (sm !== null) smoothVideo = sm === '1';
+    const sa = localStorage.getItem('ps2web-aa-v2-s' + scale);
+    if (sa !== null) aa = sa === '1';
+    const ss = localStorage.getItem('ps2web-sharpen-v2-s' + scale);
+    if (ss !== null) sharpen = ss === '1';
+  } catch (e) {}
+  smoothInput.checked = smoothVideo;
+  aaInput.checked = aa;
+  sharpenInput.checked = sharpen;
+  applyVideo();
 }
+function applyVideo() {
+  if (typeof Module !== 'undefined' && Module._ps2web_video_options) Module._ps2web_video_options((aa ? 1 : 0) | (sharpen ? 2 : 0) | (smoothVideo ? 4 : 0));
+}
+reloadVideoPrefsForScale();
 smoothInput.addEventListener('change', () => {
   smoothVideo = smoothInput.checked;
   try { localStorage.setItem('ps2web-smooth-v2-s' + scale, smoothVideo ? '1' : '0'); } catch (e) {}
@@ -724,6 +923,21 @@ document.getElementById('exit-fullscreen').addEventListener('click', toggleFulls
 canvas.addEventListener('dblclick', toggleFullscreen);
 window.addEventListener('keydown', (e) => {
   if (e.repeat || e.target.tagName === 'SELECT') return;
+  if (e.code === 'Escape') {
+    if (!savesModal.hidden) { savesModal.hidden = true; e.preventDefault(); return; }
+    if (!controlsModal.hidden) { controlsModal.hidden = true; e.preventDefault(); return; }
+    if (!menu.hidden) { setMenu(false); e.preventDefault(); return; }
+  }
+  if (e.code === 'F5' && Module.running) {
+    e.preventDefault();
+    saveState(0);
+    return;
+  }
+  if (e.code === 'F8' && Module.running) {
+    e.preventDefault();
+    loadState(0);
+    return;
+  }
   if ((e.code === 'Enter' && e.altKey) || e.code === 'F11' || (keyPreset === 'classic' && e.code === 'KeyF')) {
     e.preventDefault();
     toggleFullscreen();
@@ -838,6 +1052,8 @@ invertYInput.checked = invertY;
 function syncPresetUI() {
   keyPresetSelect.value = keyPreset;
   cmPresetSelect.value = keyPreset;
+  const lk = document.getElementById('l-keys');
+  if (lk) lk.value = keyPreset;
   document.getElementById('cm-grid-modern').hidden = keyPreset !== 'modern';
   document.getElementById('cm-grid-classic').hidden = keyPreset !== 'classic';
 }
@@ -1539,12 +1755,26 @@ var Module = {
   noInitialRun: true,
 };
 
+function rebuildArgs() {
+  Module.arguments = ['/game/core.elf'].concat(
+    params.has('arg') ? ['--arg', params.get('arg')] : [],
+    aspect === '16:9' ? ['--widescreen'] : [],
+    params.getAll('press').flatMap((p) => p.split(',').flatMap((x) => ['--press', x]))
+  );
+}
+
 updateControls();
 if (missing.length) {
   const help = document.getElementById('help');
-  help.textContent = 'This browser cannot run the game yet. It lacks ' + missing.join(', ') + '. A current Chrome or Edge has everything it needs.';
+  if (!window.crossOriginIsolated) {
+    const proto = location.protocol === 'file:' ? 'as a local file (file://)' : 'without COOP/COEP headers (or over non-localhost HTTP)';
+    help.textContent = 'Page was opened ' + proto + ', so SharedArrayBuffer is disabled. Serve with "python scripts/serve.py build/web-gtasa <iso> 8620" and open http://127.0.0.1:8620/ in Chrome or Edge.';
+    document.getElementById('start').textContent = 'Open via http://127.0.0.1:8620/';
+  } else {
+    help.textContent = 'This browser cannot run the game yet. It lacks ' + missing.join(', ') + '. A current Chrome or Edge has everything it needs.';
+    document.getElementById('start').textContent = 'Unsupported browser';
+  }
   help.hidden = false;
-  document.getElementById('start').textContent = 'Unsupported browser';
 }
 
 if (guestRoom) {
@@ -1562,17 +1792,55 @@ const startBtn = document.getElementById('start');
 const startStateBtn = document.getElementById('start-state');
 const lScale = document.getElementById('l-scale');
 const lAspect = document.getElementById('l-aspect');
+const lKeys = document.getElementById('l-keys');
 const lStatePick = document.getElementById('l-state-pick');
+const lStateClear = document.getElementById('l-state-clear');
 const lStateInput = document.getElementById('l-state-file');
+const lResumeCard = document.getElementById('l-resume-card');
+const lResumeThumb = document.getElementById('l-resume-thumb');
+const lResumeTitle = document.getElementById('l-resume-title');
+const lResumeMeta = document.getElementById('l-resume-meta');
+const lContinueBtn = document.getElementById('l-continue-btn');
 const controlsModal = document.getElementById('controls-modal');
+let latestBrowserSave = null;
 lScale.value = scale;
 lAspect.value = aspect;
+if (lKeys) lKeys.value = keyPreset;
 lScale.addEventListener('change', () => { scaleSelect.value = lScale.value; scaleSelect.dispatchEvent(new Event('change')); });
 lAspect.addEventListener('change', () => { aspectSelect.value = lAspect.value; aspectSelect.dispatchEvent(new Event('change')); });
+if (lKeys) lKeys.addEventListener('change', () => setKeyPreset(lKeys.value));
 document.getElementById('l-controls-btn').addEventListener('click', () => { controlsModal.hidden = false; });
 document.getElementById('controls-help-btn').addEventListener('click', () => { controlsModal.hidden = false; });
 document.getElementById('controls-close').addEventListener('click', () => { controlsModal.hidden = true; });
 controlsModal.addEventListener('click', (e) => { if (e.target === controlsModal) controlsModal.hidden = true; });
+
+async function refreshLauncherSaves() {
+  if (guestRoom || missing.length) return;
+  const slots = await listAllSlots();
+  let best = null, bestIdx = -1;
+  slots.forEach((rec, idx) => {
+    if (rec && rec.bytes && (!best || (rec.savedAt || 0) > (best.savedAt || 0))) {
+      best = rec;
+      bestIdx = idx;
+    }
+  });
+  latestBrowserSave = best ? { rec: best, idx: bestIdx } : null;
+  if (latestBrowserSave) {
+    lResumeTitle.textContent = 'Continue ' + SLOT_NAMES[bestIdx].replace(' (F5 / F8)', '');
+    lResumeMeta.textContent = new Date(best.savedAt).toLocaleString() + ' · ' + (best.bytes.length / 1048576).toFixed(1) + ' MB' + (best.scale ? ' · Saved at ' + best.scale + '×' : '');
+    if (best.thumb) {
+      lResumeThumb.src = best.thumb;
+      lResumeThumb.hidden = false;
+    } else {
+      lResumeThumb.hidden = true;
+    }
+    lResumeCard.hidden = false;
+  } else {
+    lResumeCard.hidden = true;
+  }
+  refreshLauncher();
+}
+refreshLauncherSaves();
 
 function updatePadBanner() {
   const pads = [...(navigator.getGamepads ? navigator.getGamepads() : [])].filter(Boolean);
@@ -1608,6 +1876,8 @@ function refreshLauncher() {
   const showResume = !Module.stateUrl && !Module.stateBytes && !!Module.hasLosSantosState;
   startStateBtn.hidden = !showResume;
   startStateBtn.disabled = !canStart;
+  if (lContinueBtn) lContinueBtn.disabled = !canStart || !latestBrowserSave;
+  if (lStateClear) lStateClear.hidden = !Module.stateBytes;
 }
 
 async function selectLocalIso(file) {
@@ -1654,6 +1924,12 @@ isoDrop.addEventListener('drop', (e) => {
 });
 
 lStatePick.addEventListener('click', () => lStateInput.click());
+lStateClear.addEventListener('click', () => {
+  Module.stateBytes = null;
+  Module.stateFileName = '';
+  lStatePick.textContent = 'Load .state file…';
+  refreshLauncher();
+});
 lStateInput.addEventListener('change', async () => {
   const f = lStateInput.files[0];
   lStateInput.value = '';
@@ -1666,6 +1942,8 @@ lStateInput.addEventListener('change', async () => {
 
 async function launchGame(overrideStateUrl) {
   if (overrideStateUrl) Module.stateUrl = overrideStateUrl;
+  if (Module.ENV) Module.ENV.PS2_SCALE = scale;
+  rebuildArgs();
   document.getElementById('overlay').remove();
   if (guestRoom) {
     startGuest();
@@ -1683,6 +1961,12 @@ async function launchGame(overrideStateUrl) {
 
 startBtn.addEventListener('click', () => launchGame(null));
 startStateBtn.addEventListener('click', () => launchGame('los_santos.state'));
+lContinueBtn.addEventListener('click', () => {
+  if (!latestBrowserSave) return;
+  Module.stateBytes = latestBrowserSave.rec.bytes;
+  Module.stateFileName = SLOT_NAMES[latestBrowserSave.idx];
+  launchGame(null);
+});
 
 if (!guestRoom) {
   const engine = document.createElement('script');
