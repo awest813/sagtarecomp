@@ -421,10 +421,17 @@ fn display(@builtin(global_invocation_id) gid: vec3<u32>) {
         let w2 = prm(14u);
         let h2 = prm(15u);
         if ((merge & 4u) == 0u && w2 != 0u && h2 != 0u) {
-            let x2 = min(gid.x, w2 * SCALE - 1u);
-            let y2 = min(sy, h2 * SCALE - 1u);
             let psm2 = prm(11u);
-            let raw2 = read_sample(psm2, prm(9u), prm(10u), prm(12u) + x2 / SCALE, prm(13u) + y2 / SCALE, (y2 % SCALE) * SCALE + x2 % SCALE);
+            let same_deflicker = SCALE > 1u && prm(0u) == prm(9u) && prm(1u) == prm(10u) && psm == psm2 && prm(3u) == prm(12u) && prm(13u) == prm(4u) + 1u;
+            var raw2: u32;
+            if (same_deflicker) {
+                let y2 = min(y1 + 1u, h1 * SCALE - 1u);
+                raw2 = read_sample(psm2, prm(9u), prm(10u), prm(3u) + x1 / SCALE, prm(4u) + y2 / SCALE, (y2 % SCALE) * SCALE + x1 % SCALE);
+            } else {
+                let x2 = min(gid.x, w2 * SCALE - 1u);
+                let y2 = min(sy, h2 * SCALE - 1u);
+                raw2 = read_sample(psm2, prm(9u), prm(10u), prm(12u) + x2 / SCALE, prm(13u) + y2 / SCALE, (y2 % SCALE) * SCALE + x2 % SCALE);
+            }
             c2 = expand_display(raw2, psm2);
         }
         var a = (merge >> 8u) & 0xFFu;
@@ -1066,10 +1073,10 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             var uy = py;
             let direct = s.tpsm == 0x00u || s.tpsm == 0x01u || s.tpsm == 0x02u || s.tpsm == 0x0Au || s.tpsm >= 0x30u;
             let point = has(s, F_TME) && (!has(s, F_BILINEAR) || direct);
-            if (point && abs(du) >= abs(dx) * 0.999) {
+            if (point && abs(du) >= abs(dx) * 0.995) {
                 ux = f32(x);
             }
-            if (point && abs(dv) >= abs(dy) * 0.999) {
+            if (point && abs(dv) >= abs(dy) * 0.995) {
                 uy = f32(y);
             }
             let cx = f32(x);

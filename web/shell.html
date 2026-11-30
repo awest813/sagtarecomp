@@ -191,9 +191,9 @@
   <button id="export-state" class="host-only" type="button" title="Download the quick save as a .state file">Export state</button>
   <button id="import-state" class="host-only" type="button" title="Make a .state file the quick save">Import state</button>
   <input id="import-state-file" type="file" accept=".state" hidden>
-  <label id="smooth-label" class="host-only" title="Smooth PS2 TV/Component video scaling (recommended at 1× Native)"><input id="smooth-video" type="checkbox" disabled> PS2 video filter</label>
-  <label id="aa-label" class="host-only" title="Post-process edge antialiasing (recommended at 2×/3× HD)"><input id="aa" type="checkbox" disabled> Smooth edges</label>
-  <label id="sharpen-label" class="host-only" title="Contrast-adaptive sharpening (recommended at 2×/3× HD)"><input id="sharpen" type="checkbox" disabled> Crisp sharpen</label>
+  <label id="smooth-label" class="host-only" title="Smooth PS2 TV/Component video scaling"><input id="smooth-video" type="checkbox" disabled> PS2 video filter</label>
+  <label id="aa-label" class="host-only" title="Optional post-process edge antialiasing (FXAA)"><input id="aa" type="checkbox" disabled> Smooth edges</label>
+  <label id="sharpen-label" class="host-only" title="Optional contrast-adaptive sharpening (CAS)"><input id="sharpen" type="checkbox" disabled> Crisp sharpen</label>
   <label id="stats-label"><input id="stats-toggle" type="checkbox"> Show stats</label>
   <button id="controls-toggle" type="button" hidden>Hide controls</button>
   <button id="export-card" class="host-only" type="button" title="Download the memory card in slot 1 as a .ps2 file">Export card</button>
@@ -619,20 +619,20 @@ importStateInput.addEventListener('change', async () => {
   }
 });
 // Display post-processing options applied live on the next frame.
-// At 1× Native, default to authentic PS2 video scaling with FXAA & CAS off (relying on hardware PCRTC merge + DIMX dithering).
+// Default to authentic PS2 native presentation across 1×, 2×, and 3× (hardware PCRTC merge + DIMX dithering + smooth PS2 video filter, FXAA & CAS off).
 const smoothInput = document.getElementById('smooth-video');
 const smoothLabel = document.getElementById('smooth-label');
 const aaInput = document.getElementById('aa');
 const aaLabel = document.getElementById('aa-label');
 const sharpenInput = document.getElementById('sharpen');
 const sharpenLabel = document.getElementById('sharpen-label');
-let smoothVideo = scale === '1', aa = scale !== '1', sharpen = scale !== '1';
+let smoothVideo = true, aa = false, sharpen = false;
 try {
-  const sm = localStorage.getItem('ps2web-smooth-s' + scale);
+  const sm = localStorage.getItem('ps2web-smooth-v2-s' + scale);
   if (sm !== null) smoothVideo = sm === '1';
-  const sa = localStorage.getItem('ps2web-aa-s' + scale);
+  const sa = localStorage.getItem('ps2web-aa-v2-s' + scale);
   if (sa !== null) aa = sa === '1';
-  const ss = localStorage.getItem('ps2web-sharpen-s' + scale);
+  const ss = localStorage.getItem('ps2web-sharpen-v2-s' + scale);
   if (ss !== null) sharpen = ss === '1';
 } catch (e) {}
 smoothInput.checked = smoothVideo;
@@ -643,17 +643,17 @@ function applyVideo() {
 }
 smoothInput.addEventListener('change', () => {
   smoothVideo = smoothInput.checked;
-  try { localStorage.setItem('ps2web-smooth-s' + scale, smoothVideo ? '1' : '0'); } catch (e) {}
+  try { localStorage.setItem('ps2web-smooth-v2-s' + scale, smoothVideo ? '1' : '0'); } catch (e) {}
   applyVideo();
 });
 aaInput.addEventListener('change', () => {
   aa = aaInput.checked;
-  try { localStorage.setItem('ps2web-aa-s' + scale, aa ? '1' : '0'); } catch (e) {}
+  try { localStorage.setItem('ps2web-aa-v2-s' + scale, aa ? '1' : '0'); } catch (e) {}
   applyVideo();
 });
 sharpenInput.addEventListener('change', () => {
   sharpen = sharpenInput.checked;
-  try { localStorage.setItem('ps2web-sharpen-s' + scale, sharpen ? '1' : '0'); } catch (e) {}
+  try { localStorage.setItem('ps2web-sharpen-v2-s' + scale, sharpen ? '1' : '0'); } catch (e) {}
   applyVideo();
 });
 
@@ -1455,9 +1455,9 @@ var Module = {
     smoothInput.disabled = !available;
     aaInput.disabled = !available;
     sharpenInput.disabled = !available;
-    smoothLabel.title = available ? 'Smooth PS2 TV/Component video scaling (recommended at 1× Native)' : 'Video filter needs direct WebGPU presentation';
-    aaLabel.title = available ? 'Post-process edge antialiasing (recommended at 2×/3× HD)' : 'Antialiasing needs direct WebGPU presentation';
-    sharpenLabel.title = available ? 'Contrast-adaptive sharpening (recommended at 2×/3× HD)' : 'Sharpening needs direct WebGPU presentation';
+    smoothLabel.title = available ? 'Smooth PS2 TV/Component video scaling' : 'Video filter needs direct WebGPU presentation';
+    aaLabel.title = available ? 'Optional post-process edge antialiasing (FXAA)' : 'Antialiasing needs direct WebGPU presentation';
+    sharpenLabel.title = available ? 'Optional contrast-adaptive sharpening (CAS)' : 'Sharpening needs direct WebGPU presentation';
     applyVideo();
   },
   print: (text) => { keepLog(text); console.log(text); },
