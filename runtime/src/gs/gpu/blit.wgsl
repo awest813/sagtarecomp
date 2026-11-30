@@ -34,11 +34,17 @@ fn texel(base: u32, x: i32, y: i32) -> vec4<f32> {
 
 fn sample(base: u32, uv: vec2<f32>) -> vec4<f32> {
     let size = vec2<f32>(f32(blit.width), f32(blit.height));
-    let scale = max(floor(vec2<f32>(f32(blit.out_width), f32(blit.out_height)) / size), vec2<f32>(1.0));
-    let t = uv * size;
-    let d = fract(t) - 0.5;
-    let region = 0.5 - 0.5 / scale;
-    let p = floor(t) + (d - clamp(d, -region, region)) * scale;
+    var p: vec2<f32>;
+    if ((blit.options & 4u) != 0u) {
+        // Authentic PS2 video/CRT-like smooth bilinear scaling (no pixel-art nearest plateaus).
+        p = uv * size - 0.5;
+    } else {
+        let scale = max(floor(vec2<f32>(f32(blit.out_width), f32(blit.out_height)) / size), vec2<f32>(1.0));
+        let t = uv * size;
+        let d = fract(t) - 0.5;
+        let region = 0.5 - 0.5 / scale;
+        p = floor(t) + (d - clamp(d, -region, region)) * scale;
+    }
     let origin = floor(p);
     let f = p - origin;
     let x = i32(origin.x);

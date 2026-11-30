@@ -69,7 +69,7 @@ std::uint32_t read_pixel(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, 
 void write_pixel(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y, std::uint32_t value);
 
 struct DisplayRegs {
-    std::uint64_t pmode, smode2, dispfb[2], display[2];
+    std::uint64_t pmode, smode2, dispfb[2], display[2], bgcolor;
 };
 DisplayRegs display_regs();
 

@@ -64,7 +64,7 @@ std::mutex g_state_mutex;
 std::string g_state_path;
 void (*g_state_complete)(bool, bool) = nullptr;
 
-std::atomic<std::uint32_t> g_video_options{0};
+std::atomic<std::uint32_t> g_video_options{4};
 
 std::uint64_t next_event_time() {
     std::uint64_t t = UINT64_MAX;

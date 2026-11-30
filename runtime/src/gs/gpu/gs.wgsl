@@ -387,6 +387,16 @@ fn load_clut(@builtin(local_invocation_index) k: u32) {
     }
 }
 
+fn expand_display(raw: u32, psm: u32) -> u32 {
+    if (psm == PSMCT16 || psm == PSMCT16S) {
+        let r5 = raw & 0x1Fu;
+        let g5 = (raw >> 5u) & 0x1Fu;
+        let b5 = (raw >> 10u) & 0x1Fu;
+        return ((r5 << 3u) | (r5 >> 2u)) | (((g5 << 3u) | (g5 >> 2u)) << 8u) | (((b5 << 3u) | (b5 >> 2u)) << 16u);
+    }
+    return raw & 0xFFFFFFu;
+}
+
 @compute @workgroup_size(8, 8)
 fn display(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = prm(5u) * SCALE;
@@ -399,12 +409,38 @@ fn display(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (prm(7u) != 0u) {
         sy = gid.y / 2u;
     }
-    var c = read_sample(psm, prm(0u), prm(1u), prm(3u) + gid.x / SCALE, prm(4u) + sy / SCALE, (sy % SCALE) * SCALE + gid.x % SCALE);
-    if (psm == PSMCT16 || psm == PSMCT16S) {
-        let r5 = c & 0x1Fu;
-        let g5 = (c >> 5u) & 0x1Fu;
-        let b5 = (c >> 10u) & 0x1Fu;
-        c = ((r5 << 3u) | (r5 >> 2u)) | (((g5 << 3u) | (g5 >> 2u)) << 8u) | (((b5 << 3u) | (b5 >> 2u)) << 16u);
+    let w1 = max(prm(18u), 1u);
+    let h1 = max(prm(19u), 1u);
+    let x1 = min(gid.x, w1 * SCALE - 1u);
+    let y1 = min(sy, h1 * SCALE - 1u);
+    let raw1 = read_sample(psm, prm(0u), prm(1u), prm(3u) + x1 / SCALE, prm(4u) + y1 / SCALE, (y1 % SCALE) * SCALE + x1 % SCALE);
+    var c = expand_display(raw1, psm);
+    let merge = prm(16u);
+    if ((merge & 1u) != 0u) {
+        var c2 = prm(17u) & 0xFFFFFFu;
+        let w2 = prm(14u);
+        let h2 = prm(15u);
+        if ((merge & 4u) == 0u && w2 != 0u && h2 != 0u) {
+            let x2 = min(gid.x, w2 * SCALE - 1u);
+            let y2 = min(sy, h2 * SCALE - 1u);
+            let psm2 = prm(11u);
+            let raw2 = read_sample(psm2, prm(9u), prm(10u), prm(12u) + x2 / SCALE, prm(13u) + y2 / SCALE, (y2 % SCALE) * SCALE + x2 % SCALE);
+            c2 = expand_display(raw2, psm2);
+        }
+        var a = (merge >> 8u) & 0xFFu;
+        if ((merge & 2u) == 0u) {
+            var a1 = (raw1 >> 24u) & 0xFFu;
+            if (psm == PSMCT16 || psm == PSMCT16S) {
+                a1 = select(0u, 128u, (raw1 & 0x8000u) != 0u);
+            }
+            a = min(a1 * 2u, 255u);
+        }
+        let a256 = select(a, 256u, a == 255u);
+        let inv = 256u - a256;
+        let r0 = (((c & 0xFFu) * a256 + (c2 & 0xFFu) * inv + 128u) >> 8u) & 0xFFu;
+        let g0 = ((((c >> 8u) & 0xFFu) * a256 + ((c2 >> 8u) & 0xFFu) * inv + 128u) >> 8u) & 0xFFu;
+        let b0 = ((((c >> 16u) & 0xFFu) * a256 + ((c2 >> 16u) & 0xFFu) * inv + 128u) >> 8u) & 0xFFu;
+        c = r0 | (g0 << 8u) | (b0 << 16u);
     }
     scratch[prm(8u) + gid.y * w + gid.x] = c | 0xFF000000u;
 }

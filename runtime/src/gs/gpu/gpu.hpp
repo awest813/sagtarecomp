@@ -12,6 +12,10 @@ enum class Mode { off, mirror, primary };
 struct DisplaySource {
     std::uint32_t fbp, fbw, psm, dbx, dby, width, height;
     bool halved;
+    std::uint32_t w1 = 0, h1 = 0;
+    std::uint32_t fbp2 = 0, fbw2 = 0, psm2 = 0, dbx2 = 0, dby2 = 0, w2 = 0, h2 = 0;
+    std::uint32_t merge = 0; // bit 0: enabled, bit 1: mmod, bit 2: slbg, bits 8..15: alp
+    std::uint32_t bgcolor = 0;
 };
 
 struct SurfaceTarget {

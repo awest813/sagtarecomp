@@ -1097,22 +1097,120 @@ std::uint32_t shown_lines(std::uint32_t dh, std::uint32_t dy, std::uint64_t smod
     return std::min({dh, lines, below ? span - below : lines});
 }
 
-DisplayRegs display_regs() { return DisplayRegs{g_pmode, g_smode2, {g_dispfb[0], g_dispfb[1]}, {g_display[0], g_display[1]}}; }
+DisplayRegs display_regs() { return DisplayRegs{g_pmode, g_smode2, {g_dispfb[0], g_dispfb[1]}, {g_display[0], g_display[1]}, g_bgcolor}; }
+
+namespace {
+
+struct PcrtcCircuit {
+    std::uint32_t fbp = 0, fbw = 0, psm = 0, dbx = 0, dby = 0, width = 0, height = 0;
+    bool valid = false;
+};
+
+PcrtcCircuit decode_circuit(const DisplayRegs &r, int index, bool clamp_lines) {
+    const std::uint64_t fb = r.dispfb[index], disp = r.display[index];
+    const std::uint32_t magh = (static_cast<std::uint32_t>(disp >> 23) & 0xFu) + 1;
+    const std::uint32_t magv = (static_cast<std::uint32_t>(disp >> 27) & 3u) + 1;
+    const std::uint32_t dw = (static_cast<std::uint32_t>(disp >> 32) & 0xFFFu) + 1;
+    const std::uint32_t raw_dh = (static_cast<std::uint32_t>(disp >> 44) & 0x7FFu) + 1;
+    const std::uint32_t dh = clamp_lines ? shown_lines(raw_dh, static_cast<std::uint32_t>(disp >> 12) & 0x7FFu, r.smode2) : raw_dh;
+    const std::uint32_t w = dw / magh, h = dh / magv;
+    if (!w || !h || w > 2048 || h > 2048) return {};
+    return PcrtcCircuit{(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32u, static_cast<std::uint32_t>(fb >> 9) & 0x3Fu,
+                        static_cast<std::uint32_t>(fb >> 15) & 0x1Fu, static_cast<std::uint32_t>(fb >> 32) & 0x7FFu,
+                        static_cast<std::uint32_t>(fb >> 43) & 0x7FFu, w, h, true};
+}
+
+struct PcrtcFrame {
+    PcrtcCircuit c1, c2;
+    std::uint32_t width = 0, height = 0;
+    bool halved = false;
+    std::uint32_t merge = 0, bgcolor = 0;
+    bool valid = false;
+};
+
+PcrtcFrame resolve_pcrtc(const DisplayRegs &r, bool clamp_lines) {
+    const bool en1 = (r.pmode & 1u) != 0;
+    const bool en2 = (r.pmode & 2u) != 0;
+    if (!en1 && !en2) return {};
+    const PcrtcCircuit a = en1 ? decode_circuit(r, 0, clamp_lines) : PcrtcCircuit{};
+    const PcrtcCircuit b = en2 ? decode_circuit(r, 1, clamp_lines) : PcrtcCircuit{};
+    PcrtcFrame out;
+    out.halved = (r.smode2 & 3u) == 3u;
+    out.bgcolor = static_cast<std::uint32_t>(r.bgcolor) & 0xFFFFFFu;
+    const std::uint32_t mmod = static_cast<std::uint32_t>(r.pmode >> 5) & 1u;
+    const std::uint32_t slbg = static_cast<std::uint32_t>(r.pmode >> 7) & 1u;
+    const std::uint32_t alp = static_cast<std::uint32_t>(r.pmode >> 8) & 0xFFu;
+    if (a.valid && b.valid) {
+        out.c1 = a;
+        out.c2 = b;
+        out.width = std::max(a.width, b.width);
+        out.height = std::max(a.height, b.height);
+        out.merge = 1u | (mmod << 1) | (slbg << 2) | (alp << 8);
+        out.valid = true;
+    } else if (a.valid && slbg) {
+        out.c1 = a;
+        out.width = a.width;
+        out.height = a.height;
+        out.merge = 1u | (mmod << 1) | (slbg << 2) | (alp << 8);
+        out.valid = true;
+    } else if (b.valid) {
+        out.c1 = b;
+        out.width = b.width;
+        out.height = b.height;
+        out.valid = true;
+    } else if (a.valid) {
+        out.c1 = a;
+        out.width = a.width;
+        out.height = a.height;
+        out.valid = true;
+    }
+    return out;
+}
+
+#ifdef PS2_GPU
+gpu::DisplaySource to_gpu_source(const PcrtcFrame &f) {
+    gpu::DisplaySource src{};
+    src.fbp = f.c1.fbp;
+    src.fbw = f.c1.fbw;
+    src.psm = f.c1.psm;
+    src.dbx = f.c1.dbx;
+    src.dby = f.c1.dby;
+    src.width = f.width;
+    src.height = f.height;
+    src.halved = f.halved;
+    src.w1 = f.c1.width;
+    src.h1 = f.c1.height;
+    src.fbp2 = f.c2.fbp;
+    src.fbw2 = f.c2.fbw;
+    src.psm2 = f.c2.psm;
+    src.dbx2 = f.c2.dbx;
+    src.dby2 = f.c2.dby;
+    src.w2 = f.c2.width;
+    src.h2 = f.c2.height;
+    src.merge = f.merge;
+    src.bgcolor = f.bgcolor;
+    return src;
+}
+#endif
+
+std::uint32_t expand_display_pixel(std::uint32_t raw, std::uint32_t psm) {
+    if (psm == PSMCT16 || psm == PSMCT16S) {
+        const std::uint32_t r5 = raw & 0x1Fu, g5 = (raw >> 5) & 0x1Fu, b5 = (raw >> 10) & 0x1Fu;
+        return ((r5 << 3) | (r5 >> 2)) | (((g5 << 3) | (g5 >> 2)) << 8) | (((b5 << 3) | (b5 >> 2)) << 16);
+    }
+    return raw & 0xFFFFFFu;
+}
+
+}
 
 bool present() { return present(display_regs()); }
 
 bool present(const DisplayRegs &r) {
 #ifdef PS2_GPU
     if (!gpu::has_surface()) return false;
-    const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
-    if (circuit < 0) return true;
-    const std::uint64_t fb = r.dispfb[circuit], disp = r.display[circuit];
-    const std::uint32_t magh = (static_cast<std::uint32_t>(disp >> 23) & 0xFu) + 1, magv = (static_cast<std::uint32_t>(disp >> 27) & 3u) + 1;
-    const std::uint32_t width = ((static_cast<std::uint32_t>(disp >> 32) & 0xFFFu) + 1) / magh, height = shown_lines((static_cast<std::uint32_t>(disp >> 44) & 0x7FFu) + 1, static_cast<std::uint32_t>(disp >> 12) & 0x7FFu, r.smode2) / magv;
-    if (!width || !height || width > 2048 || height > 2048) return true;
-    const gpu::DisplaySource src{(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32, static_cast<std::uint32_t>(fb >> 9) & 0x3Fu, static_cast<std::uint32_t>(fb >> 15) & 0x1Fu,
-                                 static_cast<std::uint32_t>(fb >> 32) & 0x7FFu, static_cast<std::uint32_t>(fb >> 43) & 0x7FFu, width, height, (r.smode2 & 3u) == 3u};
-    return gpu::present(src);
+    const PcrtcFrame f = resolve_pcrtc(r, true);
+    if (!f.valid) return true;
+    return gpu::present(to_gpu_source(f));
 #else
     return false;
 #endif
@@ -1121,21 +1219,13 @@ bool present(const DisplayRegs &r) {
 bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return display(display_regs(), rgba, width, height); }
 
 bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
-    const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
-    if (circuit < 0) return false;
-    const std::uint64_t fb = r.dispfb[circuit], disp = r.display[circuit];
-    const std::uint32_t fbp = static_cast<std::uint32_t>(fb) & 0x1FFu, fbw = static_cast<std::uint32_t>(fb >> 9) & 0x3Fu;
-    const std::uint32_t psm = static_cast<std::uint32_t>(fb >> 15) & 0x1Fu;
-    const std::uint32_t dbx = static_cast<std::uint32_t>(fb >> 32) & 0x7FFu, dby = static_cast<std::uint32_t>(fb >> 43) & 0x7FFu;
-    const std::uint32_t magh = (static_cast<std::uint32_t>(disp >> 23) & 0xFu) + 1, magv = (static_cast<std::uint32_t>(disp >> 27) & 3u) + 1;
-    const std::uint32_t dw = (static_cast<std::uint32_t>(disp >> 32) & 0xFFFu) + 1, dh = shown_lines((static_cast<std::uint32_t>(disp >> 44) & 0x7FFu) + 1, static_cast<std::uint32_t>(disp >> 12) & 0x7FFu, r.smode2);
-    width = dw / magh;
-    height = dh / magv;
-    if (!width || !height || width > 2048 || height > 2048) return false;
-    const bool halved = (r.smode2 & 3u) == 3u;
+    const PcrtcFrame f = resolve_pcrtc(r, true);
+    if (!f.valid) return false;
+    width = f.width;
+    height = f.height;
 #ifdef PS2_GPU
     if (gpu_on()) {
-        const gpu::DisplaySource src{fbp * 32, fbw, psm, dbx, dby, width, height, halved};
+        const gpu::DisplaySource src = to_gpu_source(f);
         if (!cpu_raster()) return gpu::display(src, rgba, width, height);
         static const bool compare = std::getenv("PS2_GS_COMPARE") != nullptr;
         std::uint32_t gw = 0, gh = 0;
@@ -1143,15 +1233,40 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
     }
 #endif
     rgba.resize(static_cast<std::size_t>(width) * height);
-    for (std::uint32_t y = 0; y < height; ++y)
+    const bool merge = (f.merge & 1u) != 0;
+    const bool mmod = (f.merge & 2u) != 0;
+    const bool slbg = (f.merge & 4u) != 0;
+    const std::uint32_t alp = (f.merge >> 8) & 0xFFu;
+    for (std::uint32_t y = 0; y < height; ++y) {
+        const std::uint32_t sy = f.halved ? y / 2 : y;
+        const std::uint32_t sy1 = std::min(sy, f.c1.height - 1);
+        const std::uint32_t sy2 = merge && f.c2.height ? std::min(sy, f.c2.height - 1) : 0;
         for (std::uint32_t x = 0; x < width; ++x) {
-            std::uint32_t c = read_pixel(psm, fbp * 32, fbw, dbx + x, dby + (halved ? y / 2 : y));
-            if (psm == PSMCT16 || psm == PSMCT16S) {
-                const std::uint32_t r5 = c & 0x1Fu, g5 = (c >> 5) & 0x1Fu, b5 = (c >> 10) & 0x1Fu;
-                c = ((r5 << 3) | (r5 >> 2)) | (((g5 << 3) | (g5 >> 2)) << 8) | (((b5 << 3) | (b5 >> 2)) << 16) | 0xFF000000u;
+            const std::uint32_t sx1 = std::min(x, f.c1.width - 1);
+            const std::uint32_t raw1 = read_pixel(f.c1.psm, f.c1.fbp, f.c1.fbw, f.c1.dbx + sx1, f.c1.dby + sy1);
+            std::uint32_t c = expand_display_pixel(raw1, f.c1.psm);
+            if (merge) {
+                std::uint32_t c2 = f.bgcolor;
+                if (!slbg && f.c2.width && f.c2.height) {
+                    const std::uint32_t sx2 = std::min(x, f.c2.width - 1);
+                    const std::uint32_t raw2 = read_pixel(f.c2.psm, f.c2.fbp, f.c2.fbw, f.c2.dbx + sx2, f.c2.dby + sy2);
+                    c2 = expand_display_pixel(raw2, f.c2.psm);
+                }
+                std::uint32_t a = alp;
+                if (!mmod) {
+                    const std::uint32_t a1 = (f.c1.psm == PSMCT16 || f.c1.psm == PSMCT16S) ? ((raw1 & 0x8000u) ? 128u : 0u) : ((raw1 >> 24) & 0xFFu);
+                    a = std::min(a1 * 2u, 255u);
+                }
+                const std::uint32_t a256 = (a == 255u) ? 256u : a;
+                const std::uint32_t inv = 256u - a256;
+                const std::uint32_t r0 = (((c & 0xFFu) * a256 + (c2 & 0xFFu) * inv + 128u) >> 8) & 0xFFu;
+                const std::uint32_t g0 = ((((c >> 8) & 0xFFu) * a256 + ((c2 >> 8) & 0xFFu) * inv + 128u) >> 8) & 0xFFu;
+                const std::uint32_t b0 = ((((c >> 16) & 0xFFu) * a256 + ((c2 >> 16) & 0xFFu) * inv + 128u) >> 8) & 0xFFu;
+                c = r0 | (g0 << 8) | (b0 << 16);
             }
             rgba[static_cast<std::size_t>(y) * width + x] = c | 0xFF000000u;
         }
+    }
 #ifdef PS2_GPU
     if (!g_gpu_frame.empty() && g_gpu_frame.size() == rgba.size()) {
         std::size_t differ = 0;
@@ -1177,15 +1292,9 @@ bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uin
     bool got = false;
 #ifdef PS2_GPU
     if (gpu_on() && !cpu_raster()) {
-        const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
-        if (circuit < 0) return false;
-        const std::uint64_t fb = r.dispfb[circuit], disp = r.display[circuit];
-        const std::uint32_t magh = (static_cast<std::uint32_t>(disp >> 23) & 0xFu) + 1, magv = (static_cast<std::uint32_t>(disp >> 27) & 3u) + 1;
-        const std::uint32_t w = ((static_cast<std::uint32_t>(disp >> 32) & 0xFFFu) + 1) / magh, h = ((static_cast<std::uint32_t>(disp >> 44) & 0x7FFu) + 1) / magv;
-        if (!w || !h || w > 2048 || h > 2048) return false;
-        const gpu::DisplaySource src{(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32, static_cast<std::uint32_t>(fb >> 9) & 0x3Fu, static_cast<std::uint32_t>(fb >> 15) & 0x1Fu,
-                                     static_cast<std::uint32_t>(fb >> 32) & 0x7FFu, static_cast<std::uint32_t>(fb >> 43) & 0x7FFu, w, h, (r.smode2 & 3u) == 3u};
-        got = gpu::display_async(src, rgba, width, height);
+        const PcrtcFrame f = resolve_pcrtc(r, false);
+        if (!f.valid) return false;
+        got = gpu::display_async(to_gpu_source(f), rgba, width, height);
     } else
 #endif
         got = display(r, rgba, width, height);
