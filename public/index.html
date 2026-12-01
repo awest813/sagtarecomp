@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GTA: San Andreas — PS2 WebGPU Recomp</title>
+<style>
+  :root { color-scheme: dark; --accent: #e8b954; --bg: #0b0b0d; --card: #14151b; --border: #2b2f3d; --muted: #98a2b3; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: radial-gradient(ellipse at 50% 15%, rgba(46, 35, 18, 0.7), var(--bg) 65%); color: #e8ecf4; font: 14px/1.55 system-ui, -apple-system, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 36px 20px 56px; }
+  .card { background: rgba(20, 21, 27, 0.94); border: 1px solid var(--border); border-radius: 14px; padding: 24px 26px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55); }
+  .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 24px; font-weight: 800; color: #fff; }
+  .sub { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+  .badge { font-size: 11.5px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: rgba(232, 185, 84, 0.14); color: var(--accent); border: 1px solid rgba(232, 185, 84, 0.35); }
+  h2 { margin: 22px 0 10px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.06em; color: #9eb0ce; }
+  .checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
+  .chk { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; border-radius: 8px; background: #1a1d27; border: 1px solid #282d3c; font-size: 12.5px; }
+  .ok { color: #5bd386; font-weight: 700; }
+  .bad { color: #f57a7a; font-weight: 700; }
+  .warn { color: var(--accent); font-weight: 700; }
+  pre { margin: 0; padding: 12px 14px; border-radius: 8px; background: #0e1017; border: 1px solid #252936; overflow-x: auto; font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #dbe5f7; }
+  .note { margin: 14px 0 0; font-size: 12.5px; color: var(--muted); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <div class="head">
+      <div>
+        <h1>GTA: San Andreas — WebGPU Recomp</h1>
+        <p class="sub">Static PS2 Recompilation · WebAssembly SIMD + WebGPU · Chrome, Edge &amp; ChromeOS</p>
+      </div>
+      <span class="badge" id="env-badge">Checking browser…</span>
+    </div>
+
+    <h2>Browser Readiness</h2>
+    <div class="checks" id="checks"></div>
+
+    <h2>Build &amp; Run Locally With Your Own PS2 Disc</h2>
+    <pre>git clone https://github.com/awest813/sagtarecomp.git
+cd sagtarecomp
+python scripts/port_win.py gtasa "Grand Theft Auto - San Andreas (USA) (v3.00).iso"
+python scripts/build_web_win.py gtasa
+python scripts/serve.py build/web-gtasa "Grand Theft Auto - San Andreas (USA) (v3.00).iso" 8620 --game games/gtasa</pre>
+    <p class="note">
+      Then open <strong>http://127.0.0.1:8620/</strong> in Chrome, Edge, or ChromeOS (121+).
+      No copyrighted PS2 game assets, ISOs, or compiled game binaries are hosted in this public repository — supply your own legal PS2 dump locally.
+      Source &amp; docs: <a href="https://github.com/awest813/sagtarecomp" target="_blank" rel="noopener">github.com/awest813/sagtarecomp</a>.
+    </p>
+  </div>
+</main>
+<script>
+(async () => {
+  const checksEl = document.getElementById('checks');
+  const badge = document.getElementById('env-badge');
+  const header = [0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10];
+  const accepts = (body) => {
+    try { return WebAssembly.validate(new Uint8Array(header.concat([body.length + 2, 1, body.length], body))); }
+    catch { return false; }
+  };
+  let gpuText = 'Unavailable', gpuCls = 'bad';
+  if (navigator.gpu) {
+    try {
+      const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) || await navigator.gpu.requestAdapter();
+      if (adapter) {
+        const info = adapter.info || {};
+        gpuText = [info.vendor, info.architecture].filter(Boolean).join(' ') || 'Available';
+        gpuCls = (info.isFallbackAdapter || info.architecture === 'swiftshader') ? 'warn' : 'ok';
+      }
+    } catch {}
+  }
+  const items = [
+    ['Cross-Origin Isolation', window.crossOriginIsolated ? 'COOP + COEP OK' : 'Missing', window.crossOriginIsolated ? 'ok' : 'bad'],
+    ['WebGPU', gpuText, gpuCls],
+    ['WASM SIMD', accepts([0, 0xFD, 0x0C].concat(new Array(16).fill(0), [0x1A, 0x0B])) ? 'Supported' : 'Missing', accepts([0, 0xFD, 0x0C].concat(new Array(16).fill(0), [0x1A, 0x0B])) ? 'ok' : 'bad'],
+    ['WASM JSPI', typeof WebAssembly.Suspending === 'function' ? 'Supported' : 'Missing', typeof WebAssembly.Suspending === 'function' ? 'ok' : 'bad'],
+    ['WASM Exceptions', accepts([0, 0x1F, 0x40, 0, 0x0B, 0x0B]) ? 'Supported' : 'Missing', accepts([0, 0x1F, 0x40, 0, 0x0B, 0x0B]) ? 'ok' : 'bad'],
+    ['WASM Tail Calls', accepts([0, 0x12, 0, 0x0B]) ? 'Supported' : 'Missing', accepts([0, 0x12, 0, 0x0B]) ? 'ok' : 'bad'],
+  ];
+  let allOk = true;
+  for (const [label, status, cls] of items) {
+    if (cls === 'bad') allOk = false;
+    const row = document.createElement('div');
+    row.className = 'chk';
+    row.innerHTML = '<span>' + label + '</span><span class="' + cls + '">' + status + '</span>';
+    checksEl.appendChild(row);
+  }
+  badge.textContent = allOk ? 'Ready for WebGPU Recomp' : 'Missing required browser features';
+})();
+</script>
+</body>
+</html>
