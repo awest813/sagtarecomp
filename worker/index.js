@@ -15,6 +15,11 @@ const R2_ALLOWED = new Set([
   'los_santos.state',
 ]);
 
+const GZIP_ASSETS = new Map([
+  ['ps2web.wasm', { gz: '/ps2web.wasm.gz', type: 'application/wasm' }],
+  ['ps2web.data', { gz: '/ps2web.data.gz', type: 'application/octet-stream' }],
+]);
+
 function contentTypeFor(key) {
   const dot = key.lastIndexOf('.');
   return (dot >= 0 && MIME_TYPES[key.slice(dot)]) || 'application/octet-stream';
@@ -100,9 +105,29 @@ export default {
       }
     }
 
-    // Fallback to static public/ assets (landing + readiness checker) with COOP/COEP headers.
+    // Serve pre-compressed static assets (.wasm.gz / .data.gz) under the 25 MiB Workers limit.
+    if (env.ASSETS && GZIP_ASSETS.has(key)) {
+      const info = GZIP_ASSETS.get(key);
+      const gzUrl = new URL(info.gz, url.origin);
+      const gzResp = await env.ASSETS.fetch(new Request(gzUrl.toString(), { method }));
+      if (gzResp.ok) {
+        const headers = withIsolationHeaders(gzResp.headers, info.type, 'public, max-age=3600');
+        headers.set('Content-Encoding', 'gzip');
+        headers.set('Vary', 'Accept-Encoding');
+        return new Response(method === 'HEAD' ? null : gzResp.body, {
+          status: gzResp.status,
+          headers,
+          encodeBody: 'manual',
+        });
+      }
+    }
+
+    // Fallback to static assets (ps2web.html/index.html + ps2web.js) with COOP/COEP headers.
     if (env.ASSETS) {
-      const resp = await env.ASSETS.fetch(request);
+      let resp = await env.ASSETS.fetch(request);
+      if (resp.status === 404 && key === 'ps2web.html') {
+        resp = await env.ASSETS.fetch(new Request(new URL('/index.html', url.origin).toString(), { method }));
+      }
       return new Response(resp.body, {
         status: resp.status,
         statusText: resp.statusText,

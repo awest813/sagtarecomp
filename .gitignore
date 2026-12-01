@@ -9,6 +9,8 @@
 /generated/
 /tools/
 /build/
+/dist-cf/
+/.wrangler-free.jsonc
 
 *.ppm
 *.wav
