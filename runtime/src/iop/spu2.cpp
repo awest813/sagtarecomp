@@ -80,6 +80,31 @@ Core g_cores[2];
 std::uint32_t g_statx_settling[2] = {};
 bool g_block_end[2][24][2];
 std::int16_t g_prev[2][24][3] = {};
+struct DcBlocker {
+    float x1[2] = {}, y1[2] = {};
+    void clear() { x1[0] = x1[1] = y1[0] = y1[1] = 0.0f; }
+    std::int32_t step(int ch, std::int32_t in) {
+        const float x = static_cast<float>(in);
+        const float y = x - x1[ch] + 0.9985f * y1[ch];
+        x1[ch] = x;
+        y1[ch] = y;
+        return static_cast<std::int32_t>(y);
+    }
+} g_dc;
+
+std::int16_t soft_clip16(std::int32_t v) {
+    constexpr std::int32_t kKnee = 28672;
+    constexpr std::int32_t kHead = 32767 - kKnee;
+    if (v > kKnee) {
+        const std::int32_t ex = v - kKnee;
+        return static_cast<std::int16_t>(kKnee + (ex * kHead) / (ex + kHead));
+    }
+    if (v < -kKnee) {
+        const std::int32_t ex = -v - kKnee;
+        return static_cast<std::int16_t>(-(kKnee + (ex * kHead) / (ex + kHead)));
+    }
+    return static_cast<std::int16_t>(v);
+}
 
 bool *block_end(const Voice &v) {
     const int c = &v >= g_cores[1].voices ? 1 : 0;
@@ -450,8 +475,8 @@ void tick() {
             mix[0] += l;
             mix[1] += r;
         }
-        out[n * 2] = clamp16(mix[0]);
-        out[n * 2 + 1] = clamp16(mix[1]);
+        out[n * 2] = soft_clip16(g_dc.step(0, mix[0]));
+        out[n * 2 + 1] = soft_clip16(g_dc.step(1, mix[1]));
     }
     write_rings(0, rings[0]);
     write_rings(1, rings[1]);
@@ -754,6 +779,7 @@ void state(ps2::state::Stream &s) {
             std::memset(g_prev, 0, sizeof g_prev);
             g_reverb[0].clear();
             g_reverb[1].clear();
+            g_dc.clear();
         }
         s.pod(k.attr);
         s.pod(k.admas);
