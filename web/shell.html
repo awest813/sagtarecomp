@@ -288,7 +288,7 @@
   <div class="cm-box">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px">
       <h3 style="margin:0">Save &amp; Load States</h3>
-      <span style="font-size:11.5px;color:#919eb6">F5 Quick Save · F8 Quick Load</span>
+      <span style="font-size:11.5px;color:#919eb6">F5 / Alt+S Save · F8 / Alt+L Load</span>
     </div>
     <div id="slot-list" class="slot-list"></div>
     <div class="mc-bar">
@@ -324,7 +324,7 @@
       <kbd>C / B</kbd><span>L3 (Crouch / Horn) · R3 (Look Behind / Sub-mission)</span>
       <kbd>Enter / P</kbd><span>Start (Pause Menu / Map)</span>
       <kbd>V / Backspace</kbd><span>Select (Change Camera View)</span>
-      <kbd>F5 / F8</kbd><span>Quick Save / Quick Load (Slot 0)</span>
+      <kbd>F5 / Alt+S · F8 / Alt+L</kbd><span>Quick Save / Quick Load (Slot 0 · Chromebook-friendly)</span>
       <kbd>Alt+Enter</kbd><span>Toggle Fullscreen</span>
     </div>
     <div id="cm-grid-classic" class="cm-grid" hidden>
@@ -338,7 +338,7 @@
       <kbd>1 / 2</kbd><span>L2 / R2 (Look Left / Right, Weapon)</span>
       <kbd>Enter</kbd><span>Start (Pause Menu / Map)</span>
       <kbd>Backspace</kbd><span>Select (Camera Mode)</span>
-      <kbd>F5 / F8</kbd><span>Quick Save / Quick Load (Slot 0)</span>
+      <kbd>F5 / Alt+S · F8 / Alt+L</kbd><span>Quick Save / Quick Load (Slot 0 · Chromebook-friendly)</span>
       <kbd>F</kbd><span>Toggle Fullscreen</span>
     </div>
     <p style="margin:0 0 12px;font-size:12px;color:#98a2b3">Standard USB/Bluetooth PlayStation &amp; Xbox controllers work automatically with radial deadzone, analog sticks, pressure-sensitive buttons, and dual-motor rumble.</p>
@@ -493,7 +493,15 @@ const missing = guestRoom ? [] : missingFeatures();
 const touchRoot = document.getElementById('touch'), knob = document.getElementById('knob');
 let touchPad = { buttons: 0, x: 0, y: 0, stick: false };
 const fingers = new Map();
-if (matchMedia('(pointer: coarse)').matches || params.has('touch')) document.body.classList.add('touch');
+const isChromeOS = /\bCrOS\b/.test(navigator.userAgent);
+const isEdge = /\bEdg\//.test(navigator.userAgent);
+const coarsePointer = matchMedia('(pointer: coarse)');
+function syncTouchMode() {
+  document.body.classList.toggle('touch', coarsePointer.matches || params.has('touch'));
+  if (typeof updateControls === 'function') updateControls();
+}
+if (coarsePointer.matches || params.has('touch')) document.body.classList.add('touch');
+if (coarsePointer.addEventListener) coarsePointer.addEventListener('change', syncTouchMode);
 function circleOf(el) {
   const r = el.getBoundingClientRect();
   return { x: r.left + r.width / 2, y: r.top + r.height / 2, r: r.width / 2 };
@@ -874,7 +882,8 @@ controlsButton.addEventListener('click', () => {
 
 function fitCanvas() {
   if (guestRoom) return;
-  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  const maxDpr = isChromeOS ? 1.5 : 2;
+  const ratio = Math.min(window.devicePixelRatio || 1, maxDpr);
   const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
   const height = Math.max(1, Math.round(canvas.clientHeight * ratio));
   if (canvas.width !== width || canvas.height !== height) {
@@ -928,12 +937,12 @@ window.addEventListener('keydown', (e) => {
     if (!controlsModal.hidden) { controlsModal.hidden = true; e.preventDefault(); return; }
     if (!menu.hidden) { setMenu(false); e.preventDefault(); return; }
   }
-  if (e.code === 'F5' && Module.running) {
+  if ((e.code === 'F5' || (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyS')) && Module.running) {
     e.preventDefault();
     saveState(0);
     return;
   }
-  if (e.code === 'F8' && Module.running) {
+  if ((e.code === 'F8' || (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyL')) && Module.running) {
     e.preventDefault();
     loadState(0);
     return;
@@ -1034,7 +1043,23 @@ async function startAudio() {
   limiter.connect(gainNode);
   gainNode.connect(audio.destination);
   if (audio.state === 'suspended') audio.resume().catch(() => {});
-  canvas.addEventListener('pointerdown', () => { if (audio && audio.state === 'suspended') audio.resume().catch(() => {}); });
+  const resumeAudio = () => { if (audio && audio.state === 'suspended') audio.resume().catch(() => {}); };
+  canvas.addEventListener('pointerdown', resumeAudio);
+  window.addEventListener('keydown', resumeAudio);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      resumeAudio();
+      acquireWakeLock();
+    }
+  });
+}
+let wakeLock = null;
+async function acquireWakeLock() {
+  if (!Module.running || !navigator.wakeLock || document.hidden) return;
+  try {
+    if (wakeLock && !wakeLock.released) return;
+    wakeLock = await navigator.wakeLock.request('screen');
+  } catch (e) {}
 }
 
 const keys = new Set();
@@ -1099,8 +1124,21 @@ const modernStickKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyI', 'KeyJ',
 let mouseDx = 0, mouseDy = 0, mouseButtons = 0, wheelPulse = 0, wheelUntil = 0, rightDrag = false;
 function toggleMouseLook() {
   if (!Module.running) return;
-  if (document.pointerLockElement === canvas) document.exitPointerLock();
-  else if (canvas.requestPointerLock) canvas.requestPointerLock();
+  if (document.pointerLockElement === canvas) {
+    document.exitPointerLock();
+    return;
+  }
+  if (!canvas.requestPointerLock) return;
+  try {
+    const p = canvas.requestPointerLock({ unadjustedMovement: true });
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {
+        try { Promise.resolve(canvas.requestPointerLock()).catch(() => {}); } catch (e) {}
+      });
+    }
+  } catch (e) {
+    try { Promise.resolve(canvas.requestPointerLock()).catch(() => {}); } catch (err) {}
+  }
 }
 mouseLookBtn.addEventListener('click', () => { setMenu(false); toggleMouseLook(); });
 document.addEventListener('pointerlockchange', () => {
@@ -1556,18 +1594,24 @@ async function startGuest() {
 
 // some browsers cannot show a canvas drawn by another GPU (hybrid laptops on Linux), so each adapter draws a few test frames first
 async function canPresent(power) {
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: power });
-  if (!adapter) return null;
-  const device = await adapter.requestDevice();
+  let adapter = null, device = null;
+  try {
+    adapter = await navigator.gpu.requestAdapter(power ? { powerPreference: power } : undefined);
+    if (!adapter) return null;
+    device = await adapter.requestDevice();
+  } catch (e) {
+    console.warn('[gpu check] ' + (power || 'default') + ' init failed: ' + e);
+    return null;
+  }
   let failed = false;
   device.lost.then((info) => {
     if (info.reason === 'destroyed') return;
     failed = true;
-    console.warn('[gpu check] ' + power + ' device lost: ' + info.message);
+    console.warn('[gpu check] ' + (power || 'default') + ' device lost: ' + info.message);
   });
   device.onuncapturederror = (e) => {
     failed = true;
-    console.warn('[gpu check] ' + power + ': ' + e.error.message);
+    console.warn('[gpu check] ' + (power || 'default') + ': ' + e.error.message);
   };
   const probe = document.createElement('canvas');
   probe.width = probe.height = 64;
@@ -1575,6 +1619,7 @@ async function canPresent(power) {
   document.body.appendChild(probe);
   try {
     const context = probe.getContext('webgpu');
+    if (!context) throw new Error('webgpu canvas context unavailable');
     context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: 'opaque' });
     for (let i = 0; i < 3 && !failed; ++i) {
       const encoder = device.createCommandEncoder();
@@ -1585,21 +1630,26 @@ async function canPresent(power) {
     }
   } catch (e) {
     failed = true;
-    console.warn('[gpu check] ' + power + ': ' + e);
+    console.warn('[gpu check] ' + (power || 'default') + ': ' + e);
   }
   probe.remove();
-  const name = [adapter.info.vendor, adapter.info.architecture].filter(Boolean).join(' ') || power;
-  device.destroy();
+  const info = adapter.info || {};
+  const name = [info.vendor, info.architecture].filter(Boolean).join(' ') || (power || 'default');
+  try { device.destroy(); } catch (e) {}
   return failed ? null : name;
 }
 
 function webgpuHelp(onCpu) {
   const firefox = navigator.userAgent.includes('Firefox/');
-  const linux = navigator.userAgent.includes('Linux') && !navigator.userAgent.includes('Android');
+  const linux = navigator.userAgent.includes('Linux') && !navigator.userAgent.includes('Android') && !isChromeOS;
+  const scheme = isEdge ? 'edge' : 'chrome';
   if (firefox) return 'WebGPU is turned off in this Firefox, so the game runs on the slow software renderer. Set dom.webgpu.enabled to true in about:config and reload.';
-  if (linux && onCpu) return 'WebGPU runs on the CPU here, so the game is slow. Turn on chrome://flags/#enable-vulkan as well, then restart the browser.';
-  if (linux) return 'WebGPU is turned off in this browser, so the game runs on the slow software renderer. Turn on chrome://flags/#enable-unsafe-webgpu and chrome://flags/#enable-vulkan, then restart the browser.';
-  return 'This browser has no WebGPU, so the game runs on the slow software renderer. A current Chrome, Edge or Safari is much faster.';
+  if (isChromeOS && onCpu) return 'Chromebook WebGPU is running on the CPU (SwiftShader). Update ChromeOS and enable chrome://flags/#enable-unsafe-webgpu if available.';
+  if (isChromeOS) return 'WebGPU is disabled on this Chromebook. Update ChromeOS (121+) or enable chrome://flags/#enable-unsafe-webgpu, then restart.';
+  if (linux && onCpu) return 'WebGPU runs on the CPU here, so the game is slow. Turn on ' + scheme + '://flags/#enable-vulkan as well, then restart the browser.';
+  if (linux) return 'WebGPU is turned off in this browser, so the game runs on the slow software renderer. Turn on ' + scheme + '://flags/#enable-unsafe-webgpu and ' + scheme + '://flags/#enable-vulkan, then restart the browser.';
+  if (isEdge) return 'WebGPU is unavailable in this Edge profile. Enable edge://flags/#enable-unsafe-webgpu and hardware acceleration in Edge Settings, then restart.';
+  return 'This browser has no WebGPU, so the game runs on the slow software renderer. A current Chrome, Edge, or ChromeOS (121+) has everything it needs.';
 }
 
 async function chooseGpu() {
@@ -1607,26 +1657,30 @@ async function chooseGpu() {
     Module.gpuHelp = webgpuHelp(false);
     return 'WebGPU unavailable, software renderer';
   }
-  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  let adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) adapter = await navigator.gpu.requestAdapter();
   if (!adapter) {
     Module.gpuHelp = webgpuHelp(false);
     return 'WebGPU has no adapter, software renderer';
   }
-  if (adapter.info.isFallbackAdapter || adapter.info.architecture === 'swiftshader') Module.gpuHelp = webgpuHelp(true);
+  const info = adapter.info || {};
+  if (info.isFallbackAdapter || info.architecture === 'swiftshader') Module.gpuHelp = webgpuHelp(true);
   if (navigator.userAgent.includes('Firefox/')) {
     Module.presentCopy = true;
     return 'Firefox, frames copied to the page';
   }
   const forced = params.get('gpu');
-  if (forced !== 'low') {
+  if (forced !== 'low' && !isChromeOS) {
     const name = await canPresent('high-performance');
     if (name) return 'GPU ' + name;
   }
-  const name = await canPresent('low-power');
-  if (name) {
+  const lowName = await canPresent('low-power');
+  if (lowName) {
     Module.ENV.PS2_GPU_LOW_POWER = '1';
-    return 'GPU ' + name;
+    return 'GPU ' + lowName;
   }
+  const defName = await canPresent(null);
+  if (defName) return 'GPU ' + defName;
   Module.presentCopy = true;
   return 'GPU cannot draw to the page, copying frames';
 }
@@ -1954,6 +2008,7 @@ async function launchGame(overrideStateUrl) {
   await startAudio();
   statusEl.textContent = 'Running, ' + Module.gpuInfo;
   Module.running = true;
+  acquireWakeLock();
   setStateBusy(false);
   inviteButton.disabled = false;
   Module.callMain(Module.arguments);
