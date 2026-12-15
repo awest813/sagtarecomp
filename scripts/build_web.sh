@@ -1,23 +1,25 @@
 #!/bin/bash
 # Builds the web version of a recompiled game into build/web-<game>.
-# usage: scripts/build_web.sh <game folder under games/> [emsdk dir]
+# usage: scripts/build_web.sh <game folder under games/> [emsdk dir] [--embed-elf]
+# The page reads the game's executable from the player's disc; --embed-elf puts it in the build instead.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
-game=${1:-gt4}
-emsdk=${2:-${EMSDK:-$here/tools/emsdk}}
+positional=()
+embed=()
+for a in "$@"; do
+    if [ "$a" = --embed-elf ]; then embed=(--embed-elf); else positional+=("$a"); fi
+done
+game=${positional[0]:-gt4}
+emsdk=${positional[1]:-${EMSDK:-$here/tools/emsdk}}
 out="$here/build/web-$game"
 boot=$(sed -n 's/^BOOT2 *= *//p' "$here/games/$game/disc/SYSTEM.CNF" | tr -d '\r')
-elf=$(ls "$here/games/$game/patched/"* 2>/dev/null | head -1)
-[ -n "$elf" ] || elf="$here/games/$game/core.elf"
-if [ ! -f "$elf" ]; then
-    name=${boot#*\\}
-    elf="$here/games/$game/disc/${name%;*}"
-fi
 mkdir -p "$out"
+mapfile -t elf_args < <(python3 -I "$here/scripts/web_elf.py" "$here/games/$game" "$out" "${embed[@]}")
+[ ${#elf_args[@]} -eq 2 ] || exit 1
 printf '%s\n' "$boot" > "$out/boot.txt"
 source "$emsdk/emsdk_env.sh" > /dev/null 2>&1
 emcmake cmake -S "$here" -B "$out" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DPS2_GENERATED="$here/generated/$game" -DPS2_WEB_ELF="$elf" -DPS2_WEB_BOOT_FILE="$out/boot.txt" \
+    -DPS2_GENERATED="$here/generated/$game" "${elf_args[@]}" -DPS2_WEB_BOOT_FILE="$out/boot.txt" \
     -DPS2_WEB_PATCHES="$([ -f "$here/games/$game/patches.txt" ] && echo "$here/games/$game/patches.txt")"
 ninja -C "$out" ps2web
 gzip -kf9 "$out/ps2web.wasm" "$out/ps2web.data" "$out/ps2web.js"

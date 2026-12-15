@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Builds the WebAssembly + WebGPU version of a recompiled game on Windows into build/web-<game>."""
+"""Builds the WebAssembly + WebGPU version of a recompiled game on Windows into build/web-<game>.
+
+usage: build_web_win.py [game] [emsdk dir] [--embed-elf]
+
+The page reads the game's executable from the player's disc; --embed-elf puts it in the build instead.
+"""
 
 import gzip
 import os
@@ -13,8 +18,10 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def main() -> int:
-    game = sys.argv[1] if len(sys.argv) > 1 else "gtasa"
-    emsdk = Path(sys.argv[2] if len(sys.argv) > 2 else os.environ.get("EMSDK", str(ROOT / "tools" / "emsdk"))).resolve()
+    embed = "--embed-elf" in sys.argv
+    args = [a for a in sys.argv[1:] if a != "--embed-elf"]
+    game = args[0] if args else "gtasa"
+    emsdk = Path(args[1] if len(args) > 1 else os.environ.get("EMSDK", str(ROOT / "tools" / "emsdk"))).resolve()
     out = ROOT / "build" / f"web-{game}"
     game_dir = ROOT / "games" / game
     gen_dir = ROOT / "generated" / game
@@ -26,19 +33,14 @@ def main() -> int:
         return 1
     boot = m.group(1).strip()
 
-    elf = None
-    patched_dir = game_dir / "patched"
-    if patched_dir.is_dir():
-        patched_files = sorted(p for p in patched_dir.iterdir() if p.is_file())
-        if patched_files:
-            elf = patched_files[0]
-    if elf is None and (game_dir / "core.elf").is_file():
-        elf = game_dir / "core.elf"
-    if elf is None:
-        name = boot.split("\\")[-1].split(";")[0]
-        elf = game_dir / "disc" / name
-
     out.mkdir(parents=True, exist_ok=True)
+    # the page reads the executable from the player's disc unless it has to be embedded
+    chosen = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "web_elf.py"), str(game_dir), str(out)] + (["--embed-elf"] if embed else []),
+                            capture_output=True, text=True)
+    sys.stderr.write(chosen.stderr)
+    elf_args = chosen.stdout.split("\n")[:2]
+    if chosen.returncode != 0 or len(elf_args) != 2:
+        return 1
     boot_txt = out / "boot.txt"
     boot_txt.write_text(boot + "\n", encoding="utf-8", newline="\n")
 
@@ -76,7 +78,7 @@ def main() -> int:
         "-S", str(ROOT), "-B", str(out), "-G", "Ninja",
         "-DCMAKE_BUILD_TYPE=Release",
         f"-DPS2_GENERATED={gen_dir}",
-        f"-DPS2_WEB_ELF={elf}",
+        *elf_args,
         f"-DPS2_WEB_BOOT_FILE={boot_txt}",
         patches_arg,
     ], env=env, check=True)

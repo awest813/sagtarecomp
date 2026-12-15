@@ -739,13 +739,100 @@ const DiscSource = (() => {
     return new TextDecoder().decode(pvd.subarray(40, 72)).trim();
   }
 
+  // A disc the server streams, read with HTTP Range requests like the runtime reads it.
+  class UrlDisc {
+    constructor(url, size) {
+      this.url = url;
+      this.size = size;
+      this.name = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'disc.iso');
+    }
+    slice(start = 0, end = this.size) {
+      const from = Math.max(0, Math.min(this.size, start)), to = Math.max(from, Math.min(this.size, end));
+      return { size: to - from, arrayBuffer: () => this.read(from, to) };
+    }
+    async read(start, end) {
+      if (end <= start) return new ArrayBuffer(0);
+      const response = await fetch(this.url, { headers: { Range: 'bytes=' + start + '-' + (end - 1) } });
+      if (response.status === 206) return response.arrayBuffer();
+      if (response.status === 200) return (await response.arrayBuffer()).slice(start, end);
+      throw new Error('the server answered ' + response.status);
+    }
+  }
+
+  // A file inside the ISO 9660 image, found by its path on the disc (case and the ;1 version ignored).
+  async function findIsoFile(disc, path) {
+    const parts = String(path).replace(/^cdrom0?:/i, '').split(';')[0].split(/[\\/]+/).filter(Boolean).map((p) => p.toUpperCase());
+    const pvd = await bytesOf(disc, 16 * SECTOR, 17 * SECTOR);
+    if (pvd.length < SECTOR || pvd[0] !== 1 || new TextDecoder().decode(pvd.subarray(1, 6)) !== 'CD001' || !parts.length) return null;
+    const pv = new DataView(pvd.buffer);
+    let entry = { extent: pv.getUint32(158, true), size: pv.getUint32(166, true), dir: true };
+    for (const part of parts) {
+      if (!entry.dir || entry.size > (16 << 20)) return null;
+      const dir = await bytesOf(disc, entry.extent * SECTOR, entry.extent * SECTOR + entry.size);
+      const dv = new DataView(dir.buffer);
+      let found = null;
+      for (let at = 0; at + 33 < dir.length;) {
+        const length = dir[at];
+        if (!length) {
+          at = (Math.floor(at / SECTOR) + 1) * SECTOR;
+          continue;
+        }
+        const name = new TextDecoder().decode(dir.subarray(at + 33, at + 33 + dir[at + 32])).split(';')[0].replace(/\.$/, '').toUpperCase();
+        if (name === part) {
+          found = { extent: dv.getUint32(at + 2, true), size: dv.getUint32(at + 10, true), dir: !!(dir[at + 25] & 2) };
+          break;
+        }
+        at += length;
+      }
+      if (!found) return null;
+      entry = found;
+    }
+    return entry.dir ? null : { offset: entry.extent * SECTOR, size: entry.size };
+  }
+  async function readIsoFile(disc, path, limit = 64 << 20) {
+    const file = await findIsoFile(disc, path);
+    if (!file || file.size > limit) return null;
+    return bytesOf(disc, file.offset, file.offset + file.size);
+  }
+  // What the disc boots, from its SYSTEM.CNF: { boot, path, version }, or null when it has none.
+  async function bootInfo(disc) {
+    const cnf = await readIsoFile(disc, 'SYSTEM.CNF', 4096);
+    if (!cnf) return null;
+    const text = new TextDecoder().decode(cnf);
+    const boot = /^\s*BOOT2\s*=\s*(.+?)\s*$/mi.exec(text);
+    if (!boot) return null;
+    const version = /^\s*VER\s*=\s*(.+?)\s*$/mi.exec(text);
+    return { boot: boot[1], path: boot[1].replace(/^cdrom0?:/i, '').replace(/\\/g, '/').replace(/^\/+/, '').split(';')[0], version: version ? version[1] : '' };
+  }
+  async function sha256(bytes) {
+    return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  // Reads the game's executable from the disc for a build that does not carry it, and checks that it is the one the
+  // build was translated from. expected: { path, size, sha256, version } from the build's disc-elf.txt.
+  async function readBootExecutable(disc, expected) {
+    const want = expected.path.split('/').pop() + (expected.version ? ' v' + expected.version : '');
+    const info = await bootInfo(disc);
+    if (!info) return { ok: false, message: 'This is not a PS2 game disc: it has no SYSTEM.CNF. This build needs GTA: San Andreas (' + want + ').' };
+    const theirs = info.path.split('/').pop() + (info.version ? ' v' + info.version : '');
+    if (info.path.toUpperCase() !== expected.path.toUpperCase()) {
+      return { ok: false, message: 'This is a different game or region (it boots ' + theirs + '). This build was made for ' + want + '.' };
+    }
+    const bytes = await readIsoFile(disc, expected.path);
+    if (!bytes) return { ok: false, message: 'The disc names ' + info.path + ' but the file is missing, so the image is probably damaged.' };
+    if (bytes.length !== expected.size || await sha256(bytes) !== expected.sha256) {
+      return { ok: false, message: 'This is another release of the game (' + theirs + ') than the one this build was made for (' + want + '), so it would not run.' };
+    }
+    return { ok: true, bytes, version: info.version };
+  }
+
   // The file to use from a drop or a picker: an archive or image first, whatever is left otherwise.
   function pickFromList(files) {
     const list = [...files].filter((f) => !/\.state$/i.test(f.name));
     return list.find((f) => isArchiveName(f.name)) || list.find((f) => isImageName(f.name)) || list[0] || null;
   }
 
-  return { open, restore, clearCache, cachedBytes, volumeLabel, pickFromList, DiscError, crc32, RawSectorDisc };
+  return { open, restore, clearCache, cachedBytes, volumeLabel, pickFromList, DiscError, crc32, RawSectorDisc, UrlDisc,
+           findIsoFile, readIsoFile, bootInfo, readBootExecutable };
 })();
 </script>
 <template id="engine">{{{ SCRIPT }}}</template>
@@ -2153,6 +2240,7 @@ var Module = {
     statusEl.textContent = progress ? 'Downloading game data, ' + (Number(progress[1]) / 1048576).toFixed(1) + ' MB unpacked' : text;
   },
   onRuntimeInitialized: () => {
+    Module.exeRecord = readExeRecord();
     Module.runtimeReady = true;
     refreshLauncher();
   },
@@ -2376,6 +2464,55 @@ const isoForget = document.getElementById('iso-forget');
 let localDisc = null, discBusy = null, discError = '', discWarning = '';
 const sizeText = (bytes) => (bytes >= 1073741824 ? (bytes / 1073741824).toFixed(2) + ' GB' : Math.max(1, Math.round(bytes / 1048576)) + ' MB');
 
+// A build made to read the game's executable from the player's disc carries /game/disc-elf.txt instead of
+// /game/core.elf: the file's path on the disc, its size and SHA-256. null for a build that embeds the executable.
+function readExeRecord() {
+  try {
+    FS.stat('/game/core.elf');
+    return null;
+  } catch (e) {}
+  let text = '';
+  try { text = FS.readFile('/game/disc-elf.txt', { encoding: 'utf8' }); } catch (e) { return null; }
+  const record = {};
+  for (const line of text.split(/\r?\n/)) {
+    const at = line.indexOf('=');
+    if (at > 0) record[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  }
+  if (!record.path || !record.sha256) return null;
+  record.size = Number(record.size);
+  return record;
+}
+let serverDisc = null, discCheck = null;
+function currentDisc() {
+  if (Module.discFile) return Module.discFile;
+  if (Module.discSize > 0) {
+    if (!serverDisc) serverDisc = new DiscSource.UrlDisc(new URL(Module.discUrl, location.href).href, Module.discSize);
+    return serverDisc;
+  }
+  return null;
+}
+// checks the current disc against the build once, and keeps the executable read from it for the launch
+function checkDisc() {
+  if (!Module.exeRecord || discBusy) return;
+  const disc = currentDisc();
+  if (!disc || (discCheck && discCheck.disc === disc)) return;
+  const check = discCheck = { disc, status: 'checking' };
+  DiscSource.readBootExecutable(disc, Module.exeRecord).then((result) => {
+    if (discCheck !== check) return;
+    if (result.ok) Object.assign(check, { status: 'ok', bytes: result.bytes });
+    else Object.assign(check, { status: 'bad', message: result.message });
+    refreshLauncher();
+  }, (error) => {
+    if (discCheck !== check) return;
+    Object.assign(check, { status: 'bad', message: 'Could not read the game from the disc (' + (error && error.message ? error.message : error) + ').' });
+    refreshLauncher();
+  });
+}
+function discCheckState() {
+  if (!Module.exeRecord) return 'ok';
+  return discCheck && discCheck.disc === currentDisc() ? discCheck.status : 'checking';
+}
+
 function discStatus() {
   if (Module.discFile) return 'Disc ' + sizeText(Module.discFile.size) + ' from ' + localDisc.source;
   if (Module.discSize) return 'Disc ' + sizeText(Module.discSize) + ' from the server';
@@ -2391,18 +2528,24 @@ function describeLocalDisc() {
   if (localDisc.raw) parts.push('raw CD image');
   return parts.join(' · ');
 }
+function checkedText(check) {
+  if (!Module.exeRecord) return '';
+  return check === 'ok' ? ' · matches this build' : check === 'checking' ? ' · checking it matches this build…' : '';
+}
 function durationText(seconds) {
   return seconds >= 90 ? 'about ' + Math.round(seconds / 60) + ' min left' : 'about ' + Math.max(1, Math.round(seconds)) + ' s left';
 }
 
 function refreshLauncher() {
   if (guestRoom || missing.length) return;
+  checkDisc();
   const hasDisc = !discBusy && !!(Module.discFile || Module.discSize > 0);
-  const failed = !!discError && !discBusy && !Module.discFile;
-  isoDrop.classList.toggle('ready', hasDisc);
+  const check = hasDisc ? discCheckState() : 'ok';
+  const failed = (!!discError && !discBusy && !Module.discFile) || check === 'bad';
+  isoDrop.classList.toggle('ready', hasDisc && check === 'ok');
   isoDrop.classList.toggle('busy', !!discBusy);
   isoDrop.classList.toggle('failed', failed);
-  isoMeta.classList.toggle('error', !!discError && !discBusy);
+  isoMeta.classList.toggle('error', (!!discError && !discBusy) || check === 'bad');
   isoMeta.classList.toggle('warn', !discError && !discBusy && !!discWarning && !!Module.discFile);
   isoProgress.hidden = !discBusy;
   isoBrowse.textContent = discBusy ? 'Cancel' : hasDisc ? 'Change…' : 'Browse…';
@@ -2423,10 +2566,10 @@ function refreshLauncher() {
     }
   } else if (Module.discFile) {
     isoTitle.textContent = localDisc.name;
-    isoMeta.textContent = discError || discWarning || describeLocalDisc();
+    isoMeta.textContent = discError || (check === 'bad' ? discCheck.message : '') || (Module.exeRecord && check === 'ok' ? '' : discWarning) || describeLocalDisc() + checkedText(check);
   } else if (Module.discSize > 0) {
     isoTitle.textContent = 'Disc found on this server';
-    isoMeta.textContent = sizeText(Module.discSize) + ' · streamed from the server as you play';
+    isoMeta.textContent = check === 'bad' ? discCheck.message : sizeText(Module.discSize) + ' · streamed from the server as you play' + checkedText(check);
   } else if (failed) {
     isoTitle.textContent = 'That file can’t be used';
     isoMeta.textContent = discError;
@@ -2438,7 +2581,7 @@ function refreshLauncher() {
     isoMeta.textContent = 'Drop it here or choose Browse: an .iso, a .bin, or a .zip or .gz of one. It stays on your computer.';
   }
   isoTitle.title = isoTitle.scrollWidth > isoTitle.clientWidth ? isoTitle.textContent : '';
-  const canStart = !!Module.runtimeReady && hasDisc;
+  const canStart = !!Module.runtimeReady && hasDisc && check === 'ok';
   // with a save to continue from, Continue is the main action and starting over is the secondary one
   const preferResume = canStart && !!latestBrowserSave && !Module.stateBytes && !Module.stateUrl;
   startBtn.classList.toggle('btn-primary', !preferResume);
@@ -2447,6 +2590,8 @@ function refreshLauncher() {
   if (!Module.runtimeReady) startBtn.textContent = 'Loading the game' + (Module.loadFraction ? '… ' + Math.floor(Module.loadFraction * 100) + '%' : '…');
   else if (discBusy) startBtn.textContent = 'Unpacking the disc…';
   else if (!hasDisc) startBtn.textContent = 'Choose a disc to play';
+  else if (check === 'checking') startBtn.textContent = 'Checking the disc…';
+  else if (check === 'bad') startBtn.textContent = 'This disc can’t run with this build';
   else if (Module.stateBytes) startBtn.textContent = 'Play from ' + Module.stateFileName;
   else if (Module.stateUrl) startBtn.textContent = 'Play from ' + Module.stateUrl;
   else if (preferResume) startBtn.textContent = 'Start from the beginning';
@@ -2620,6 +2765,11 @@ lStateInput.addEventListener('change', () => {
 
 async function launchGame(overrideStateUrl) {
   if (discBusy || !document.getElementById('overlay')) return;
+  if (!guestRoom && Module.exeRecord) {
+    // the build carries no executable: hand the runtime the one read from the player's disc
+    if (discCheckState() !== 'ok') return;
+    FS.writeFile('/game/core.elf', discCheck.bytes);
+  }
   if (overrideStateUrl) Module.stateUrl = overrideStateUrl;
   if (Module.ENV) Module.ENV.PS2_SCALE = scale;
   rebuildArgs();

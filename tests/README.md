@@ -20,6 +20,9 @@ generated C++ compiles.
 `web_disc_source_test.js` loads the disc reader of `web/shell.html` in headless
 Chromium and opens ISOs, raw BIN images, stored, deflated and Zip64 `.zip`
 archives and `.gz` files made on the spot, plus damaged and unsupported ones.
+It also builds small ISO 9660 images with a `SYSTEM.CNF` and checks that the
+page reads the boot executable from them, locally and over Range requests, and
+turns away another game, another release and a disc missing the file.
 It needs Node, Python 3 and Playwright with Chromium, and no game data:
 
 ```sh

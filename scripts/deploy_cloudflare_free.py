@@ -2,13 +2,22 @@
 """Stage a private compiled web build with gzip-compressed WASM/data (<25 MiB) and deploy to Cloudflare Workers (no R2 needed).
 
 Usage:
-  python scripts/deploy_cloudflare_free.py [build/web-gtasa] [--skip-deploy]
+  python scripts/deploy_cloudflare_free.py [build/web-gtasa] [--name sagtarecomp-play] [--skip-deploy]
+
+The player goes to its own Worker (sagtarecomp-play by default). The repository's git-connected
+Cloudflare build redeploys the Worker named sagtarecomp from public/ on every push to main, which
+would replace a player deployed under that name.
+
+Builds made by build_web*.py read the game's executable from the player's disc, so the site needs
+only their ISO. A build that embeds the executable (--embed-elf) is refused unless
+--allow-embedded-elf is given.
 """
 
 import argparse
 import gzip
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -22,10 +31,30 @@ def gzip_file(src, dst):
         shutil.copyfileobj(fin, fout, 1024 * 1024)
 
 
+def check_executable(build_dir, allow_embedded):
+    """Refuses a build that carries the game's executable unless asked to deploy it anyway."""
+    with open(os.path.join(build_dir, "ps2web.js"), encoding="utf-8", errors="replace") as f:
+        js = f.read()
+    preloads = lambda name: re.search(r'"filename"\s*:\s*"' + re.escape(name) + '"', js) is not None
+    if preloads("/game/disc-elf.txt") and not preloads("/game/core.elf"):
+        print("The build reads the game's executable from the player's disc, so it carries none of its own.")
+        return
+    if allow_embedded:
+        print("Warning: this build carries the game's executable (/game/core.elf); anyone who can open the site can download it.")
+        return
+    print("ERROR: this build carries the game's executable (/game/core.elf), so anyone with the URL could download it.\n"
+          "       Rebuild without --embed-elf so the page reads it from the player's disc instead:\n"
+          "         python scripts/build_web_win.py <game>     or     scripts/build_web.sh <game>\n"
+          "       Pass --allow-embedded-elf to deploy it anyway, for a site behind Cloudflare Access.", file=sys.stderr)
+    sys.exit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Stage gzipped build into dist-cf/ and deploy to Cloudflare Workers")
     parser.add_argument("build_dir", nargs="?", default="build/web-gtasa", help="Emscripten web build directory")
+    parser.add_argument("--name", default="sagtarecomp-play", help="Worker name (default sagtarecomp-play; not sagtarecomp, which pushes to main redeploy)")
     parser.add_argument("--skip-deploy", action="store_true", help="Only stage dist-cf/ without running wrangler deploy")
+    parser.add_argument("--allow-embedded-elf", action="store_true", help="Deploy a build that carries the game's executable")
     args = parser.parse_args()
 
     build_dir = os.path.abspath(os.path.join(ROOT, args.build_dir))
@@ -33,6 +62,9 @@ def main():
         if not os.path.isfile(os.path.join(build_dir, name)):
             print(f"ERROR: Missing {name} in {build_dir}", file=sys.stderr)
             sys.exit(1)
+    check_executable(build_dir, args.allow_embedded_elf)
+    if args.name == "sagtarecomp":
+        print("Warning: pushes to main redeploy the Worker named sagtarecomp from public/ and will replace this player.")
 
     # start from an empty folder so files left by an earlier build are never deployed with this one
     shutil.rmtree(DIST, ignore_errors=True)
@@ -58,7 +90,7 @@ def main():
             sys.exit(1)
 
     cfg = {
-        "name": "sagtarecomp",
+        "name": args.name,
         "main": "worker/index.js",
         "compatibility_date": "2026-01-01",
         "assets": {
@@ -73,7 +105,7 @@ def main():
 
     if not args.skip_deploy:
         print("Note: the deployed URL is public, and the build holds code translated from the game.\n"
-              "      Keep it to yourself, or put Cloudflare Access in front of it.")
+              "      Players bring their own disc, but keep the link to yourself or put Cloudflare Access in front of it.")
         cmd = ["npx.cmd" if os.name == "nt" else "npx", "wrangler", "deploy", "-c", cfg_path]
         print("+", " ".join(cmd), flush=True)
         subprocess.run(cmd, cwd=ROOT, check=True)

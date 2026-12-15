@@ -5,11 +5,17 @@ Usage:
   python scripts/deploy_cloudflare_r2.py [build/web-gtasa] [--bucket sagtarecomp-assets] [--with-state]
 
 Requires Node.js + npx wrangler authenticated (`npx wrangler login`).
-Your PS2 .iso is NOT uploaded — drop or browse it locally in the browser launcher.
+Your PS2 .iso is NOT uploaded — drop or browse it locally in the browser launcher. Builds made by
+build_web*.py read the game's executable from that disc too; one that embeds it (--embed-elf) is
+refused unless --allow-embedded-elf is given.
+
+The Worker is deployed as sagtarecomp-play (wrangler.r2.jsonc), apart from the sagtarecomp Worker
+that the repository's git-connected Cloudflare build redeploys from public/ on every push to main.
 """
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 
@@ -28,12 +34,31 @@ def run(cmd, check=True):
     return subprocess.run(cmd, cwd=ROOT, shell=(os.name == "nt"), check=check)
 
 
+def check_executable(build_dir, allow_embedded):
+    """Refuses a build that carries the game's executable unless asked to deploy it anyway."""
+    with open(os.path.join(build_dir, "ps2web.js"), encoding="utf-8", errors="replace") as f:
+        js = f.read()
+    preloads = lambda name: re.search(r'"filename"\s*:\s*"' + re.escape(name) + '"', js) is not None
+    if preloads("/game/disc-elf.txt") and not preloads("/game/core.elf"):
+        print("The build reads the game's executable from the player's disc, so it carries none of its own.")
+        return
+    if allow_embedded:
+        print("Warning: this build carries the game's executable (/game/core.elf); anyone who can open the site can download it.")
+        return
+    print("ERROR: this build carries the game's executable (/game/core.elf), so anyone with the URL could download it.\n"
+          "       Rebuild without --embed-elf so the page reads it from the player's disc instead:\n"
+          "         python scripts/build_web_win.py <game>     or     scripts/build_web.sh <game>\n"
+          "       Pass --allow-embedded-elf to deploy it anyway, for a site behind Cloudflare Access.", file=sys.stderr)
+    sys.exit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Upload private web build to Cloudflare R2 and deploy Worker")
     parser.add_argument("build_dir", nargs="?", default="build/web-gtasa", help="Path to Emscripten web build directory")
     parser.add_argument("--bucket", default="sagtarecomp-assets", help="Cloudflare R2 bucket name")
     parser.add_argument("--with-state", action="store_true", help="Also upload los_santos.state if present in build_dir")
     parser.add_argument("--skip-deploy", action="store_true", help="Only upload R2 objects without running wrangler deploy")
+    parser.add_argument("--allow-embedded-elf", action="store_true", help="Upload a build that carries the game's executable")
     args = parser.parse_args()
 
     build_dir = os.path.abspath(os.path.join(ROOT, args.build_dir))
@@ -43,6 +68,7 @@ def main():
         print(f"ERROR: Missing build files in {build_dir}: {', '.join(missing)}", file=sys.stderr)
         print("Build first with: python scripts/build_web_win.py gtasa", file=sys.stderr)
         sys.exit(1)
+    check_executable(build_dir, args.allow_embedded_elf)
 
     files = list(required)
     if args.with_state and os.path.isfile(os.path.join(build_dir, "los_santos.state")):
@@ -71,7 +97,7 @@ def main():
         run(["npx", "wrangler", "deploy", "-c", "wrangler.r2.jsonc"])
         print("\nDone! Open your workers.dev URL in Chrome, Edge, or ChromeOS and drop your GTA:SA disc (.iso, .bin or a .zip of one) to play.")
         print("Note: that URL is public, and the build holds code translated from the game.\n"
-              "      Keep it to yourself, or put Cloudflare Access in front of it.")
+              "      Players bring their own disc, but keep the link to yourself or put Cloudflare Access in front of it.")
 
 
 if __name__ == "__main__":

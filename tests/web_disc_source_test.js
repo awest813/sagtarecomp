@@ -105,6 +105,56 @@ gz = bytearray(open(os.path.join(out, 'game.iso.gz'), 'rb').read())
 gz[-1] ^= 0x40
 open(os.path.join(out, 'badsize.iso.gz'), 'wb').write(gz)
 open(os.path.join(out, 'game.7z'), 'wb').write(b"7z\xbc\xaf'\x1c")
+
+# Small ISO 9660 images with a SYSTEM.CNF, for reading the boot executable off the disc.
+SECTOR = 2048
+def both16(v): return struct.pack('<H', v) + struct.pack('>H', v)
+def both32(v): return struct.pack('<I', v) + struct.pack('>I', v)
+def record(name, extent, size, is_dir):
+    rec = bytes([0, 0]) + both32(extent) + both32(size) + bytes(7) + bytes([2 if is_dir else 0, 0, 0]) + both16(1) + bytes([len(name)]) + name
+    if len(rec) % 2: rec += b'\0'
+    return bytes([len(rec)]) + rec[1:]
+def make_iso(files, volume=b'TEST'):
+    """files: {'SYSTEM.CNF': bytes, 'DATA/X.BIN': bytes}; one directory level is enough here."""
+    dirs = sorted({p.split('/')[0] for p in files if '/' in p})
+    next_sector = 20
+    layout = {}
+    def alloc(n):
+        nonlocal next_sector
+        at = next_sector
+        next_sector += max(1, (n + SECTOR - 1) // SECTOR)
+        return at
+    root_at = alloc(SECTOR)
+    dir_at = {d: alloc(SECTOR) for d in dirs}
+    for p, data in files.items(): layout[p] = alloc(len(data))
+    def dir_bytes(self_at, parent_at, entries):
+        out = record(b'\0', self_at, SECTOR, True) + record(b'\1', parent_at, SECTOR, True)
+        for name, (at, size, is_dir) in sorted(entries.items()):
+            out += record(name.encode() + (b'' if is_dir else b';1'), at, size, is_dir)
+        return out.ljust(SECTOR, b'\0')
+    image = bytearray(next_sector * SECTOR)
+    root_entries = {d: (dir_at[d], SECTOR, True) for d in dirs}
+    root_entries.update({p: (layout[p], len(d), False) for p, d in files.items() if '/' not in p})
+    image[root_at * SECTOR:(root_at + 1) * SECTOR] = dir_bytes(root_at, root_at, root_entries)
+    for d in dirs:
+        sub = {p.split('/', 1)[1]: (layout[p], len(data), False) for p, data in files.items() if p.startswith(d + '/')}
+        image[dir_at[d] * SECTOR:(dir_at[d] + 1) * SECTOR] = dir_bytes(dir_at[d], root_at, sub)
+    for p, data in files.items(): image[layout[p] * SECTOR:layout[p] * SECTOR + len(data)] = data
+    pvd = bytearray(SECTOR)
+    pvd[0:7] = b'\x01CD001\x01'
+    pvd[40:72] = volume.ljust(32)
+    pvd[80:88] = both32(next_sector)
+    pvd[156:156 + 34] = record(b'\0', root_at, SECTOR, True)
+    image[16 * SECTOR:17 * SECTOR] = pvd
+    image[17 * SECTOR:17 * SECTOR + 7] = b'\xffCD001\x01'
+    return bytes(image)
+cnf = b'BOOT2 = cdrom0:\\SLUS_209.46;1\r\nVER = 3.00\r\n'
+exe = b'\x7fELF' + bytes(random.getrandbits(8) for _ in range(5000))
+open(os.path.join(out, 'boot.iso'), 'wb').write(make_iso({'SYSTEM.CNF': cnf, 'SLUS_209.46': exe, 'DATA/MOVIE.PSS': b'x' * 3000}))
+open(os.path.join(out, 'boot.elf'), 'wb').write(exe)
+open(os.path.join(out, 'othergame.iso'), 'wb').write(make_iso({'SYSTEM.CNF': b'BOOT2 = cdrom0:\\SLES_525.41;1\r\nVER = 1.00\r\n', 'SLES_525.41': exe}))
+open(os.path.join(out, 'otherrelease.iso'), 'wb').write(make_iso({'SYSTEM.CNF': b'BOOT2 = cdrom0:\\SLUS_209.46;1\r\nVER = 1.03\r\n', 'SLUS_209.46': exe[:-1] + b'!'}))
+open(os.path.join(out, 'missing.iso'), 'wb').write(make_iso({'SYSTEM.CNF': cnf}))
 `, work]);
 
 const isoBytes = fs.readFileSync(path.join(work, 'game.iso'));
@@ -134,7 +184,24 @@ async function probe(index, options = {}) {
 }
 </script>`;
 
+const bootElf = fs.readFileSync(path.join(work, 'boot.elf'));
+const bootRecord = { path: 'SLUS_209.46', size: bootElf.length, sha256: crypto.createHash('sha256').update(bootElf).digest('hex'), version: '3.00' };
+const servedRanges = [];
+
 const server = http.createServer((req, res) => {
+  if (req.url === '/boot.iso') {
+    // The disc as serve.py and the worker serve it: Range requests answered with 206.
+    const data = fs.readFileSync(path.join(work, 'boot.iso'));
+    const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range || '');
+    servedRanges.push(req.headers.range || 'whole');
+    if (!range) {
+      res.writeHead(200, { 'Content-Length': data.length });
+      return res.end(data);
+    }
+    const from = Number(range[1]), to = Math.min(data.length - 1, Number(range[2]));
+    res.writeHead(206, { 'Content-Range': 'bytes ' + from + '-' + to + '/' + data.length, 'Content-Length': to - from + 1 });
+    return res.end(data.subarray(from, to + 1));
+  }
   res.writeHead(200, { 'Content-Type': 'text/html' });
   res.end(page);
 });
@@ -153,7 +220,8 @@ function check(name, ok, detail) {
     tab.on('pageerror', (e) => check('page has no uncaught errors', false, e.message));
     await tab.goto('http://127.0.0.1:' + server.address().port + '/');
     const files = ['game.iso', 'game.bin', 'stored.zip', 'deflate.zip', 'rawbin.zip', 'zip64-stored.zip', 'zip64-deflate.zip', 'game.iso.gz',
-                   'notes.zip', 'nested.zip', 'locked.zip', 'badcrc.zip', 'lzma.zip', 'cut.zip', 'badsize.iso.gz', 'game.7z', 'notadisc.iso'];
+                   'notes.zip', 'nested.zip', 'locked.zip', 'badcrc.zip', 'lzma.zip', 'cut.zip', 'badsize.iso.gz', 'game.7z', 'notadisc.iso',
+                   'boot.iso', 'othergame.iso', 'otherrelease.iso', 'missing.iso'];
     await tab.setInputFiles('#pick', files.map((f) => path.join(work, f)));
     const at = (name) => files.indexOf(name);
     const expectedOdd = Array.from(isoBytes.subarray(32768 - 5, 32768 + 7));
@@ -211,6 +279,41 @@ function check(name, ok, detail) {
     check('an image without ISO 9660 has no volume label', plain === null, plain);
     const picked = await tab.evaluate(() => DiscSource.pickFromList([{ name: 'a.cue' }, { name: 'save.state' }, { name: 'a.bin' }, { name: 'b.zip' }]).name);
     check('a drop prefers an archive, then an image, over a .cue', picked === 'b.zip', picked);
+
+    // Builds that leave the game's executable out read it from the player's disc and check it is the right one.
+    const isoFacts = await tab.evaluate(async (i) => {
+      const disc = document.getElementById('pick').files[i];
+      const movie = await DiscSource.findIsoFile(disc, 'cdrom0:\\DATA\\movie.pss;1');
+      return { info: await DiscSource.bootInfo(disc), movie, folder: await DiscSource.findIsoFile(disc, 'DATA'),
+               absent: await DiscSource.findIsoFile(disc, 'DATA/NOPE.PSS'), tooBig: await DiscSource.readIsoFile(disc, 'DATA/MOVIE.PSS', 100) };
+    }, at('boot.iso'));
+    check('SYSTEM.CNF is read from the disc', isoFacts.info && isoFacts.info.path === 'SLUS_209.46' && isoFacts.info.version === '3.00' &&
+          isoFacts.info.boot === 'cdrom0:\\SLUS_209.46;1', isoFacts.info);
+    check('files are found in folders, whatever the case or ;1', isoFacts.movie && isoFacts.movie.size === 3000 && isoFacts.movie.offset % 2048 === 0, isoFacts.movie);
+    check('a folder or a missing name is not a file', isoFacts.folder === null && isoFacts.absent === null && isoFacts.tooBig === null, isoFacts);
+    const boot = (i) => tab.evaluate(async ([index, expected]) => {
+      const r = await DiscSource.readBootExecutable(document.getElementById('pick').files[index], expected);
+      return r.ok ? { ok: true, size: r.bytes.length, head: Array.from(r.bytes.subarray(0, 4)), version: r.version } : r;
+    }, [i, bootRecord]);
+    const good = await boot(at('boot.iso'));
+    check('the executable is read from the right disc', good.ok && good.size === bootElf.length && good.head.join() === '127,69,76,70' && good.version === '3.00', good);
+    const other = await boot(at('othergame.iso'));
+    check('a different game or region is refused', !other.ok && /different game or region \(it boots SLES_525\.41 v1\.00\).*made for SLUS_209\.46 v3\.00/.test(other.message), other);
+    const release = await boot(at('otherrelease.iso'));
+    check('another release of the game is refused', !release.ok && /another release of the game \(SLUS_209\.46 v1\.03\)/.test(release.message), release);
+    const missing = await boot(at('missing.iso'));
+    check('a disc missing its executable is refused', !missing.ok && /file is missing/.test(missing.message), missing);
+    const noCnf = await boot(at('game.iso'));
+    check('an image with no SYSTEM.CNF is refused', !noCnf.ok && /no SYSTEM\.CNF/.test(noCnf.message), noCnf);
+    const size = fs.statSync(path.join(work, 'boot.iso')).size;
+    const served = await tab.evaluate(async ([expected, size]) => {
+      const disc = new DiscSource.UrlDisc(new URL('/boot.iso', location.href).href, size);
+      const r = await DiscSource.readBootExecutable(disc, expected);
+      const tail = new Uint8Array(await disc.slice(size - 10, size + 50).arrayBuffer());
+      return { ok: r.ok, message: r.message, size: r.ok && r.bytes.length, name: disc.name, tail: tail.length, empty: (await disc.slice(5, 5).arrayBuffer()).byteLength };
+    }, [bootRecord, size]);
+    check('a served disc is read with Range requests', served.ok && served.size === bootElf.length && served.name === 'boot.iso' && served.tail === 10 &&
+          served.empty === 0 && servedRanges.length > 0 && !servedRanges.includes('whole'), { served, servedRanges });
     await tab.evaluate(() => DiscSource.clearCache(null));
   } finally {
     await browser.close();
