@@ -251,7 +251,7 @@
       <div class="dz-info">
         <div class="dz-title" id="iso-title">Checking for disc image…</div>
         <div class="dz-meta" id="iso-meta" aria-live="polite">Drop your GTA:SA disc (.iso, .bin or a .zip of one) here or click Browse — read locally, never uploaded</div>
-        <div class="dz-progress" id="iso-progress" hidden><div id="iso-progress-fill"></div></div>
+        <div class="dz-progress" id="iso-progress" role="progressbar" aria-label="Unpacking the disc" aria-valuemin="0" aria-valuemax="100" hidden><div id="iso-progress-fill"></div></div>
       </div>
       <div class="dz-btns">
         <button id="iso-forget" type="button" hidden title="Delete the unpacked copy of the disc kept in browser storage">Forget copy</button>
@@ -2150,6 +2150,14 @@ var Module = {
       Module.removeRunDependency('disc');
     });
   }],
+  onDiscReadError: (error, local) => {
+    // reads are retried a few times before the game sees a failure, so one notice per burst is enough
+    const now = performance.now();
+    if (now - (Module.discErrorAt || -1e9) < 8000) return;
+    Module.discErrorAt = now;
+    note(local ? 'Cannot read the disc any more. Was ' + (localDisc ? localDisc.source : 'the file') + ' moved, deleted or unplugged? Reload and pick it again.'
+               : 'The disc stopped streaming from the server (' + (error && error.message ? error.message : 'network error') + ').');
+  },
   audioQueuedMs: () => Module._ps2web_audio_queued_ms(),
   ps2CardSaved: () => storeCard(),
   onFrame: () => {
@@ -2312,15 +2320,17 @@ function refreshLauncher() {
   isoForget.hidden = !!discBusy || !localDisc || !localDisc.cacheKey;
   if (discBusy) {
     const p = discBusy.progress;
-    isoTitle.textContent = 'Unpacking ' + discBusy.name + '…';
+    isoTitle.textContent = (p ? 'Unpacking ' : 'Opening ') + discBusy.name + '…';
     if (p && p.total) {
       const left = p.rate > 0 ? (p.total - p.done) / p.rate : 0;
       isoProgressFill.style.width = (p.done / p.total * 100).toFixed(1) + '%';
+      isoProgress.setAttribute('aria-valuenow', String(Math.floor(p.done / p.total * 100)));
       isoMeta.textContent = Math.floor(p.done / p.total * 100) + '% · ' + sizeText(p.done) + ' of ' + sizeText(p.total) + ' read · ' +
                             (p.rate / 1048576).toFixed(0) + ' MB/s' + (left > 1 ? ' · about ' + (left > 90 ? Math.round(left / 60) + ' min' : Math.round(left) + ' s') + ' left' : '');
     } else {
       isoProgressFill.style.width = '0';
-      isoMeta.textContent = 'Reading the archive… Only needed once, the unpacked disc is kept in browser storage.';
+      isoProgress.removeAttribute('aria-valuenow');
+      isoMeta.textContent = /\.(zip|gz)$/i.test(discBusy.name) ? 'Reading the archive… A compressed disc is unpacked once and kept in browser storage.' : 'Checking the disc image…';
     }
   } else if (Module.discFile) {
     isoTitle.textContent = 'Local disc: ' + localDisc.name;
@@ -2421,6 +2431,9 @@ async function restoreUnpackedDisc() {
   discQueue = discQueue.then(run, run);
 }
 if (!guestRoom && !missing.length) restoreUnpackedDisc();
+window.addEventListener('beforeunload', (e) => {
+  if (discBusy && discBusy.progress) e.preventDefault();
+});
 
 isoForget.addEventListener('click', async (e) => {
   e.stopPropagation();

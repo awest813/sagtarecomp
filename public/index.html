@@ -24,6 +24,11 @@
   .note { margin: 14px 0 0; font-size: 12.5px; color: var(--muted); }
   a { color: var(--accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
+  .play { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 18px; padding: 12px 14px;
+    border-radius: 10px; background: rgba(72, 168, 104, 0.08); border: 1px solid rgba(72, 168, 104, 0.45); font-size: 13px; }
+  .play[hidden] { display: none; }
+  .play a { padding: 8px 16px; border-radius: 8px; background: linear-gradient(180deg, #e8b954, #c9942c); color: #12100a; font-weight: 700; }
+  .play a:hover { text-decoration: none; filter: brightness(1.08); }
 </style>
 </head>
 <body>
@@ -37,13 +42,18 @@
       <span class="badge" id="env-badge">Checking browser…</span>
     </div>
 
+    <div class="play" id="play" hidden>
+      <span>A build of the player is hosted here. Bring your own disc: an .iso, a .bin, or a .zip of one.</span>
+      <a href="ps2web.html">Open the player</a>
+    </div>
+
     <h2>Browser Readiness</h2>
     <div class="checks" id="checks"></div>
 
     <h2>Build &amp; Run Locally With Your Own PS2 Disc</h2>
     <pre>git clone https://github.com/awest813/sagtarecomp.git
 cd sagtarecomp
-python scripts/port_win.py gtasa "Grand Theft Auto - San Andreas (USA) (v3.00).iso"
+python scripts/port_win.py gtasa "Grand Theft Auto - San Andreas (USA) (v3.00).iso"   # a .zip, .gz or .bin works too
 python scripts/build_web_win.py gtasa
 python scripts/serve.py build/web-gtasa "Grand Theft Auto - San Andreas (USA) (v3.00).iso" 8620 --game games/gtasa</pre>
     <p class="note">
@@ -54,6 +64,11 @@ python scripts/serve.py build/web-gtasa "Grand Theft Auto - San Andreas (USA) (v
   </div>
 </main>
 <script>
+// the worker answers ps2web.html with this page when no build is hosted, so look for the player's own script
+fetch('ps2web.html', { cache: 'no-store' })
+  .then((r) => (r.ok ? r.text() : ''))
+  .then((html) => { if (html.includes(['id="disc', 'source"'].join('-'))) document.getElementById('play').hidden = false; })
+  .catch(() => {});
 (async () => {
   const checksEl = document.getElementById('checks');
   const badge = document.getElementById('env-badge');

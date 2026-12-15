@@ -5,7 +5,7 @@ here="$ROOT/scripts"
 
 usage() {
   cat <<'EOF'
-usage: scripts/port.sh <name> <game.iso | game.bin | game.cue | game.zip | game.7z> [options]
+usage: scripts/port.sh <name> <game.iso | game.bin | game.cue | game.zip | game.gz | game.7z> [options]
 
 Turns a PS2 disc image you own into a browser build in build/web-<name> and a
 native one in build/native-<name>. It reads the boot program named in
@@ -76,8 +76,8 @@ if [ -e "$iso" ]; then
   echo "already in place"
 else
   case "${source_path,,}" in
-    *.zip|*.bin|*.cue|*.img) python3 -I "$here/disc.py" iso "$source_path" "$iso" ;;
-    *.7z) 7z e -so -r "$source_path" '*.iso' > "$iso" ;;
+    *.zip|*.gz|*.bin|*.cue|*.img) python3 -I "$here/disc.py" iso "$source_path" "$iso" ;;
+    *.7z) 7z e -so -r "$source_path" '*.iso' > "$iso.part" && mv "$iso.part" "$iso" || { rm -f "$iso.part"; exit 1; } ;;
     *) ln -s "$(realpath "$source_path")" "$iso" ;;
   esac
 fi

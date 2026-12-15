@@ -34,7 +34,9 @@ def main():
             print(f"ERROR: Missing {name} in {build_dir}", file=sys.stderr)
             sys.exit(1)
 
-    os.makedirs(DIST, exist_ok=True)
+    # start from an empty folder so files left by an earlier build are never deployed with this one
+    shutil.rmtree(DIST, ignore_errors=True)
+    os.makedirs(DIST)
     shutil.copy2(os.path.join(build_dir, "ps2web.html"), os.path.join(DIST, "index.html"))
     shutil.copy2(os.path.join(build_dir, "ps2web.html"), os.path.join(DIST, "ps2web.html"))
     shutil.copy2(os.path.join(build_dir, "ps2web.js"), os.path.join(DIST, "ps2web.js"))
@@ -70,6 +72,8 @@ def main():
     print(f"Staged private Cloudflare bundle in {DIST}")
 
     if not args.skip_deploy:
+        print("Note: the deployed URL is public, and the build holds code translated from the game.\n"
+              "      Keep it to yourself, or put Cloudflare Access in front of it.")
         cmd = ["npx.cmd" if os.name == "nt" else "npx", "wrangler", "deploy", "-c", cfg_path]
         print("+", " ".join(cmd), flush=True)
         subprocess.run(cmd, cwd=ROOT, check=True)

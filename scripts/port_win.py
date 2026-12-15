@@ -43,10 +43,37 @@ def merge_misses(entries_path: Path, misses_path: Path) -> int:
     return len(new)
 
 
+def prepare_disc(source: Path, target: Path):
+    """The ISO to read: the source itself, or games/<name>/disc.iso made from an archive or a raw CD image."""
+    suffix = source.suffix.lower()
+    if suffix not in (".zip", ".gz", ".bin", ".cue", ".img", ".7z"):
+        return source
+    if target.is_file():
+        print(f"already in place: {target}")
+        return target
+    if suffix == ".7z":
+        seven = shutil.which("7z") or shutil.which("7za") or shutil.which("7zz")
+        if not seven:
+            print("error: unpacking a .7z needs 7-Zip on PATH (or unpack the .iso yourself)", file=sys.stderr)
+            return None
+        partial = target.with_name(target.name + ".part")
+        with open(partial, "wb") as out:
+            done = subprocess.run([seven, "e", "-so", "-r", str(source), "*.iso"], stdout=out)
+        if done.returncode != 0 or partial.stat().st_size == 0:
+            partial.unlink(missing_ok=True)
+            print(f"error: no .iso could be unpacked from {source}", file=sys.stderr)
+            return None
+        partial.replace(target)
+    else:
+        print(f"unpacking {source.name} -> {target}")
+        run([sys.executable, "-I", str(SCRIPTS / "disc.py"), "iso", str(source), str(target)])
+    return target
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Port a PS2 ISO on Windows (native + optional Web).")
     ap.add_argument("name", help="Short game name under games/<name>")
-    ap.add_argument("iso", help="Path to PS2 .iso disc image")
+    ap.add_argument("iso", help="PS2 disc image: .iso, .bin/.cue, .img, or a .zip, .gz or .7z holding one")
     ap.add_argument("--frames", type=int, default=3600, help="Frames per exploring run (default 3600)")
     ap.add_argument("--rounds", type=int, default=8, help="Max exploring rounds (default 8)")
     ap.add_argument("--press", action="append", default=[], help="Input F:BUTTON (repeatable)")
@@ -83,6 +110,9 @@ def main() -> int:
             presses += ["--press", f"{f}:cross"]
 
     print("== [1/6] disc")
+    iso = prepare_disc(iso, game / "disc.iso")
+    if iso is None:
+        return 1
     run([sys.executable, "-I", str(SCRIPTS / "disc.py"), "extract", str(iso), str(game / "disc"), "SYSTEM.CNF"], capture=True)
     cnf = (game / "disc" / "SYSTEM.CNF").read_text(errors="ignore")
     m = re.search(r"^BOOT2\s*=\s*(.+)$", cnf, re.MULTILINE)

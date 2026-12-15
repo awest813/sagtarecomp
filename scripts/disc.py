@@ -1,5 +1,6 @@
 import argparse
 import fnmatch
+import gzip
 import os
 import struct
 import shutil
@@ -140,6 +141,8 @@ def modules(image, destination):
 
 def open_source(source):
     lower = source.lower()
+    if lower.endswith('.gz'):
+        return gzip.open(source, 'rb')
     if lower.endswith('.zip'):
         archive = zipfile.ZipFile(source)
         members = archive.infolist()
@@ -159,18 +162,25 @@ def open_source(source):
 
 
 def to_iso(source, target):
+    # written under another name first, so an interrupted run never leaves a short image that looks finished
     sync = b'\x00' + b'\xff' * 10 + b'\x00'
-    with open_source(source) as src, open(target, 'wb') as dst:
-        first = src.read(2352)
-        if len(first) < 2352 or first[:12] != sync:
-            dst.write(first)
-            shutil.copyfileobj(src, dst, 1 << 24)
-            return
-        start = 16 if first[15] == 1 else 24
-        sector = first
-        while len(sector) == 2352:
-            dst.write(sector[start:start + SECTOR])
-            sector = src.read(2352)
+    partial = target + '.part'
+    try:
+        with open_source(source) as src, open(partial, 'wb') as dst:
+            first = src.read(2352)
+            if len(first) < 2352 or first[:12] != sync:
+                dst.write(first)
+                shutil.copyfileobj(src, dst, 1 << 24)
+            else:
+                start = 16 if first[15] == 1 else 24
+                sector = first
+                while len(sector) == 2352:
+                    dst.write(sector[start:start + SECTOR])
+                    sector = src.read(2352)
+        os.replace(partial, target)
+    finally:
+        if os.path.exists(partial):
+            os.remove(partial)
 
 
 def main():

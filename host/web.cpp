@@ -36,6 +36,7 @@ EM_JS(void, ps2web_fetch, (const char *url, double offset, int size, void *out, 
             })
             .catch((e) => {
                 console.warn('local disc read failed', e);
+                if (Module.onDiscReadError) Module.onDiscReadError(e, true);
                 finish(4);
             });
         return;
@@ -53,6 +54,7 @@ EM_JS(void, ps2web_fetch, (const char *url, double offset, int size, void *out, 
         })
         .catch((e) => {
             console.warn('disc read failed', e);
+            if (Module.onDiscReadError) Module.onDiscReadError(e, false);
             finish(4);
         });
 });

@@ -69,7 +69,9 @@ def main():
     if not args.skip_deploy:
         print("Deploying Cloudflare Worker with R2 binding (wrangler.r2.jsonc)...")
         run(["npx", "wrangler", "deploy", "-c", "wrangler.r2.jsonc"])
-        print("\nDone! Open your workers.dev URL in Chrome, Edge, or ChromeOS and drop your local GTA:SA .iso to play.")
+        print("\nDone! Open your workers.dev URL in Chrome, Edge, or ChromeOS and drop your GTA:SA disc (.iso, .bin or a .zip of one) to play.")
+        print("Note: that URL is public, and the build holds code translated from the game.\n"
+              "      Keep it to yourself, or put Cloudflare Access in front of it.")
 
 
 if __name__ == "__main__":
