@@ -86,7 +86,12 @@ python scripts/serve.py build/web-gtasa "Grand Theft Auto - San Andreas (USA) (v
     if (cls === 'bad') allOk = false;
     const row = document.createElement('div');
     row.className = 'chk';
-    row.innerHTML = '<span>' + label + '</span><span class="' + cls + '">' + status + '</span>';
+    const name = document.createElement('span');
+    name.textContent = label;
+    const value = document.createElement('span');
+    value.className = cls;
+    value.textContent = status;
+    row.append(name, value);
     checksEl.appendChild(row);
   }
   badge.textContent = allOk ? 'Ready for WebGPU Recomp' : 'Missing required browser features';

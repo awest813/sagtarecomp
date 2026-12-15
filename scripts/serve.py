@@ -40,6 +40,8 @@ if '--host' in sys.argv:
     at = sys.argv.index('--host')
     HOST = sys.argv[at + 1]
     del sys.argv[at:at + 2]
+if len(sys.argv) < 3:
+    sys.exit(__doc__.strip().split('\n\n')[1])
 BUILD = os.path.abspath(sys.argv[1])
 DISC = os.path.abspath(sys.argv[2])
 PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 8620
@@ -57,7 +59,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path in ('/', '/index.html'):
             path = '/ps2web.html'
         if path == '/disc.iso':
-            return DISC
+            return DISC if os.path.isfile(DISC) else None
         if path.endswith('/'):
             path += 'index.html'
         name = os.path.normpath(path.lstrip('/'))
@@ -168,11 +170,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 shutil.copyfileobj(f, self.wfile, 1 << 20)
             return
         size = os.path.getsize(path)
-        match = re.match(r'bytes=(\d+)-(\d*)', self.headers.get('Range', ''))
+        match = re.match(r'bytes=(\d*)-(\d*)$', self.headers.get('Range', '').strip())
         start, end = 0, size - 1
-        if match:
-            start = int(match.group(1))
-            end = min(int(match.group(2)) if match.group(2) else size - 1, size - 1)
+        if match and (match.group(1) or match.group(2)):
+            if match.group(1):
+                start = int(match.group(1))
+                end = min(int(match.group(2)) if match.group(2) else size - 1, size - 1)
+            else:
+                start, end = max(0, size - int(match.group(2))), size - 1
+            if start >= size or end < start:
+                self.send_response(416)
+                self.send_header('Content-Range', 'bytes */%d' % size)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
             self.send_response(206)
             self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, size))
         else:
@@ -225,5 +236,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+if not os.path.isdir(BUILD):
+    sys.exit('no web build at %s, run scripts/port.sh or scripts/build_web.sh first' % BUILD)
+if not os.path.isfile(DISC):
+    print('warning: %s does not exist, the page will ask for a disc image instead' % DISC, flush=True)
+elif DISC.lower().endswith(('.zip', '.7z', '.gz', '.cue')):
+    print('note: the page streams %s as it is; serve the unpacked .iso, or leave the disc out and pick the archive in the page' % os.path.basename(DISC), flush=True)
 print('serving %s and %s on http://%s:%d/' % (BUILD, DISC, HOST, PORT))
 http.server.ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

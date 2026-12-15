@@ -55,7 +55,15 @@
   .dropzone.drag { border-color: var(--accent); background: rgba(232, 185, 84, 0.12); }
   .dz-info { min-width: 0; }
   .dz-title { font-weight: 600; color: #eef2fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .dz-meta { font-size: 12px; color: #98a2b3; margin-top: 2px; }
+  .dz-meta { font-size: 12px; color: #98a2b3; margin-top: 2px; overflow-wrap: anywhere; }
+  .dz-meta.error { color: #f39a9a; }
+  .dz-info { flex: 1; }
+  .dz-btns { display: flex; gap: 6px; flex-shrink: 0; }
+  #iso-forget { background: #3a2830; }
+  .dz-progress { height: 5px; margin-top: 7px; border-radius: 3px; background: #262b38; overflow: hidden; }
+  .dz-progress[hidden] { display: none; }
+  #iso-progress-fill { height: 100%; width: 0; background: var(--accent); transition: width .15s linear; }
+  .dropzone.busy { border-color: var(--accent); border-style: solid; cursor: progress; }
   .l-resume-card { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px;
     background: rgba(42, 58, 85, 0.32); border: 1px solid #354766; }
   .l-resume-card[hidden] { display: none; }
@@ -239,13 +247,17 @@
       </div>
       <span class="l-badge" id="l-gpu-badge">Checking GPU…</span>
     </div>
-    <div id="iso-drop" class="dropzone" role="button" tabindex="0" title="Click to choose a local PS2 .iso or drag and drop one here">
+    <div id="iso-drop" class="dropzone" role="button" tabindex="0" aria-describedby="iso-meta" title="Click to choose your PS2 disc image (.iso, .bin, .img, or one inside a .zip or .gz), or drop it here">
       <div class="dz-info">
         <div class="dz-title" id="iso-title">Checking for disc image…</div>
-        <div class="dz-meta" id="iso-meta">Drop a PS2 GTA:SA USA v3.00 (.iso) here or click Browse — read locally, never uploaded</div>
+        <div class="dz-meta" id="iso-meta" aria-live="polite">Drop your GTA:SA disc (.iso, .bin or a .zip of one) here or click Browse — read locally, never uploaded</div>
+        <div class="dz-progress" id="iso-progress" hidden><div id="iso-progress-fill"></div></div>
       </div>
-      <button id="iso-browse" type="button">Browse ISO…</button>
-      <input id="iso-file" type="file" accept=".iso,.bin,.img" hidden>
+      <div class="dz-btns">
+        <button id="iso-forget" type="button" hidden title="Delete the unpacked copy of the disc kept in browser storage">Forget copy</button>
+        <button id="iso-browse" type="button">Browse…</button>
+      </div>
+      <input id="iso-file" type="file" accept=".iso,.bin,.img,.zip,.gz,.cue" hidden>
     </div>
     <div id="l-resume-card" class="l-resume-card" hidden>
       <img id="l-resume-thumb" class="l-resume-thumb" alt="Saved frame preview" hidden>
@@ -345,6 +357,359 @@
     <button id="controls-close" type="button" style="width:100%">Close</button>
   </div>
 </div>
+<script id="disc-source">
+// Opens the disc image picked in the launcher: a plain ISO, a raw CD image with 2352-byte sectors, or either one
+// inside a .zip or .gz. Whatever comes back has the size, name and slice(start, end).arrayBuffer() that the disc
+// reader in host/web.cpp uses, so the runtime never knows where the sectors come from.
+// A zip entry kept without compression is read in place. A compressed one is unpacked once into the origin's
+// private file system (OPFS) and reused from there on the next visit, because deflate cannot be read at random.
+const DiscSource = (() => {
+  const CACHE_DIR = 'ps2-disc-cache';
+  const IMAGE_TYPES = ['.iso', '.bin', '.img'];
+  const RAW_SECTOR = 2352, SECTOR = 2048;
+  const UNSUPPORTED = /\.(7z|rar|chd|cso|zso|ecm|xz|bz2|zst|tar)$/i;
+
+  class DiscError extends Error {}
+
+  const lower = (name) => String(name || '').toLowerCase();
+  const baseName = (path) => String(path).split(/[\\/]/).pop();
+  const isImageName = (name) => IMAGE_TYPES.some((type) => lower(name).endsWith(type));
+  const isArchiveName = (name) => /\.(zip|gz)$/i.test(name);
+  const gb = (bytes) => (bytes / 1073741824).toFixed(2) + ' GB';
+
+  async function bytesOf(blob, start, end) {
+    return new Uint8Array(await blob.slice(start, end).arrayBuffer());
+  }
+  function toNumber(big) {
+    if (big > BigInt(Number.MAX_SAFE_INTEGER)) throw new DiscError('The archive claims an impossible size, it is probably damaged.');
+    return Number(big);
+  }
+
+  const CRC_TABLE = (() => {
+    const table = new Uint32Array(8 * 256);
+    for (let n = 0; n < 256; ++n) {
+      let c = n;
+      for (let k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+      table[n] = c >>> 0;
+    }
+    for (let n = 0; n < 256; ++n) {
+      let c = table[n];
+      for (let k = 1; k < 8; ++k) {
+        c = table[c & 255] ^ (c >>> 8);
+        table[k * 256 + n] = c;
+      }
+    }
+    return table;
+  })();
+  function crc32(crc, buf) {
+    const t = CRC_TABLE, n = buf.length;
+    let c = (crc ^ 0xFFFFFFFF) >>> 0, i = 0;
+    for (; i + 8 <= n; i += 8) {
+      const a = (c ^ (buf[i] | (buf[i + 1] << 8) | (buf[i + 2] << 16) | (buf[i + 3] << 24))) >>> 0;
+      c = t[1792 + (a & 255)] ^ t[1536 + ((a >>> 8) & 255)] ^ t[1280 + ((a >>> 16) & 255)] ^ t[1024 + (a >>> 24)] ^
+          t[768 + buf[i + 4]] ^ t[512 + buf[i + 5]] ^ t[256 + buf[i + 6]] ^ t[buf[i + 7]];
+    }
+    for (; i < n; ++i) c = t[(c ^ buf[i]) & 255] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function hashKey(text) {
+    let h1 = 0x811C9DC5, h2 = 0x01000193;
+    for (let i = 0; i < text.length; ++i) {
+      h1 = Math.imul(h1 ^ text.charCodeAt(i), 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ text.charCodeAt(i), 0x5BD1E995) >>> 0;
+    }
+    return 'd' + h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+  }
+
+  // A CD image dumped with whole 2352-byte sectors, read as the 2048-byte data sectors of the ISO inside it.
+  class RawSectorDisc {
+    constructor(blob, name, header) {
+      this.blob = blob;
+      this.name = name;
+      this.header = header;
+      this.size = Math.floor(blob.size / RAW_SECTOR) * SECTOR;
+    }
+    slice(start = 0, end = this.size) {
+      const from = Math.max(0, Math.min(this.size, start)), to = Math.max(from, Math.min(this.size, end));
+      return { size: to - from, arrayBuffer: () => this.read(from, to) };
+    }
+    async read(start, end) {
+      const out = new Uint8Array(end - start);
+      if (!out.length) return out.buffer;
+      const first = Math.floor(start / SECTOR), last = Math.floor((end - 1) / SECTOR);
+      const raw = await bytesOf(this.blob, first * RAW_SECTOR, (last + 1) * RAW_SECTOR);
+      for (let sector = first; sector <= last; ++sector) {
+        const from = Math.max(start, sector * SECTOR), to = Math.min(end, (sector + 1) * SECTOR);
+        const at = (sector - first) * RAW_SECTOR + this.header + (from - sector * SECTOR);
+        out.set(raw.subarray(at, at + (to - from)), from - start);
+      }
+      return out.buffer;
+    }
+  }
+  async function unwrapRawSectors(blob, name) {
+    if (blob.size < RAW_SECTOR) return { disc: blob, raw: false };
+    const head = await bytesOf(blob, 0, 16);
+    const sync = head[0] === 0 && head[11] === 0 && head.subarray(1, 11).every((b) => b === 0xFF);
+    if (!sync) return { disc: blob, raw: false };
+    return { disc: new RawSectorDisc(blob, name, head[15] === 1 ? 16 : 24), raw: true };
+  }
+
+  async function readZipDirectory(file) {
+    const tailLength = Math.min(file.size, 65557);
+    const tailStart = file.size - tailLength;
+    const tail = await bytesOf(file, tailStart, file.size);
+    const view = new DataView(tail.buffer);
+    let eocd = -1;
+    for (let i = tail.length - 22; i >= 0; --i) {
+      if (view.getUint32(i, true) === 0x06054B50 && i + 22 + view.getUint16(i + 20, true) <= tail.length) {
+        eocd = i;
+        break;
+      }
+    }
+    if (eocd < 0) throw new DiscError(file.name + ' is not a zip archive, or it is cut short.');
+    let count = view.getUint16(eocd + 10, true);
+    let dirSize = view.getUint32(eocd + 12, true), dirStart = view.getUint32(eocd + 16, true);
+    if (count === 0xFFFF || dirSize === 0xFFFFFFFF || dirStart === 0xFFFFFFFF) {
+      if (eocd < 20 || view.getUint32(eocd - 20, true) !== 0x07064B50) throw new DiscError(file.name + ' is damaged: its Zip64 directory is missing.');
+      const at = toNumber(view.getBigUint64(eocd - 12, true));
+      const record = await bytesOf(file, at, at + 56);
+      const rv = new DataView(record.buffer);
+      if (record.length < 56 || rv.getUint32(0, true) !== 0x06064B50) throw new DiscError(file.name + ' is damaged: its Zip64 directory is missing.');
+      count = toNumber(rv.getBigUint64(32, true));
+      dirSize = toNumber(rv.getBigUint64(40, true));
+      dirStart = toNumber(rv.getBigUint64(48, true));
+    }
+    if (dirSize > (64 << 20) || dirStart + dirSize > file.size) throw new DiscError(file.name + ' is damaged or cut short.');
+    const dir = await bytesOf(file, dirStart, dirStart + dirSize);
+    const dv = new DataView(dir.buffer);
+    const utf8 = new TextDecoder();
+    const entries = [];
+    for (let p = 0, i = 0; i < count; ++i) {
+      if (p + 46 > dir.length || dv.getUint32(p, true) !== 0x02014B50) throw new DiscError(file.name + ' is damaged: its file list is unreadable.');
+      const flags = dv.getUint16(p + 8, true), method = dv.getUint16(p + 10, true), crc = dv.getUint32(p + 16, true);
+      let packed = dv.getUint32(p + 20, true), size = dv.getUint32(p + 24, true), local = dv.getUint32(p + 42, true);
+      const nameLength = dv.getUint16(p + 28, true), extraLength = dv.getUint16(p + 30, true), commentLength = dv.getUint16(p + 32, true);
+      const name = utf8.decode(dir.subarray(p + 46, p + 46 + nameLength));
+      for (let x = p + 46 + nameLength, end = x + extraLength; x + 4 <= end;) {
+        const id = dv.getUint16(x, true), length = dv.getUint16(x + 2, true);
+        if (id === 0x0001) {
+          let q = x + 4;
+          const take = () => {
+            if (q + 8 > x + 4 + length) throw new DiscError(file.name + ' is damaged: a Zip64 field is too short.');
+            const value = toNumber(dv.getBigUint64(q, true));
+            q += 8;
+            return value;
+          };
+          if (size === 0xFFFFFFFF) size = take();
+          if (packed === 0xFFFFFFFF) packed = take();
+          if (local === 0xFFFFFFFF) local = take();
+        }
+        x += 4 + length;
+      }
+      entries.push({ name, flags, method, crc, packed, size, local });
+      p += 46 + nameLength + extraLength + commentLength;
+    }
+    return entries;
+  }
+
+  function pickZipEntry(file, entries) {
+    const files = entries.filter((e) => !e.name.endsWith('/') && !/(^|\/)__MACOSX\/|(^|\/)\._/.test(e.name));
+    for (const type of IMAGE_TYPES) {
+      const found = files.filter((e) => lower(e.name).endsWith(type));
+      if (found.length) return found.reduce((a, b) => (b.size > a.size ? b : a));
+    }
+    if (files.some((e) => UNSUPPORTED.test(e.name))) {
+      throw new DiscError(file.name + ' holds another archive (' + baseName(files.find((e) => UNSUPPORTED.test(e.name)).name) + '). Unpack it and pick the .iso.');
+    }
+    const seen = files.slice(0, 4).map((e) => baseName(e.name)).join(', ');
+    throw new DiscError('There is no .iso, .bin or .img inside ' + file.name + (seen ? ' (it has ' + seen + (files.length > 4 ? ', …' : '') + ').' : ', it is empty.'));
+  }
+
+  async function entryDataStart(file, entry) {
+    const head = await bytesOf(file, entry.local, entry.local + 30);
+    const hv = new DataView(head.buffer);
+    if (head.length < 30 || hv.getUint32(0, true) !== 0x04034B50) throw new DiscError(file.name + ' is damaged: ' + baseName(entry.name) + ' cannot be found in it.');
+    const start = entry.local + 30 + hv.getUint16(26, true) + hv.getUint16(28, true);
+    if (start + entry.packed > file.size) throw new DiscError(file.name + ' is cut short, download it again.');
+    return start;
+  }
+
+  // The unpacked copy lives in OPFS: <key>.iso holds the image and <key>.json, written last, says it is complete.
+  async function cacheDir(create) {
+    if (!navigator.storage || !navigator.storage.getDirectory) return null;
+    try {
+      const root = await navigator.storage.getDirectory();
+      return await root.getDirectoryHandle(CACHE_DIR, { create });
+    } catch (e) {
+      return null;
+    }
+  }
+  async function readCached(dir, key) {
+    try {
+      const meta = JSON.parse(await (await (await dir.getFileHandle(key + '.json')).getFile()).text());
+      const image = await (await dir.getFileHandle(key + '.iso')).getFile();
+      if (image.size !== meta.size) return null;
+      return { image, meta };
+    } catch (e) {
+      return null;
+    }
+  }
+  async function clearCache(keep) {
+    const dir = await cacheDir(false);
+    if (!dir) return;
+    const names = [];
+    for await (const name of dir.keys()) names.push(name);
+    for (const name of names) {
+      if (keep && name.startsWith(keep + '.')) continue;
+      try { await dir.removeEntry(name); } catch (e) {}
+    }
+  }
+  async function cachedBytes() {
+    const dir = await cacheDir(false);
+    if (!dir) return 0;
+    let total = 0;
+    for await (const handle of dir.values()) {
+      try { if (handle.kind === 'file') total += (await handle.getFile()).size; } catch (e) {}
+    }
+    return total;
+  }
+
+  function meter(onProgress, total, verify) {
+    let done = 0, crc = 0, lastReport = 0;
+    const started = performance.now();
+    const transform = new TransformStream({
+      transform(chunk, controller) {
+        done += chunk.byteLength;
+        if (verify) crc = crc32(crc, chunk);
+        const now = performance.now();
+        if (onProgress && now - lastReport > 120) {
+          lastReport = now;
+          onProgress({ done, total, rate: done / Math.max(0.001, (now - started) / 1000) });
+        }
+        controller.enqueue(chunk);
+      },
+    });
+    return { transform, result: () => ({ done, crc }) };
+  }
+
+  async function unpack({ key, input, packedSize, format, expectedSize, expectedCrc, meta, onProgress, signal }) {
+    if (typeof DecompressionStream !== 'function') throw new DiscError('This browser cannot unpack archives. Unzip the disc and pick the .iso.');
+    const dir = await cacheDir(true);
+    if (!dir || typeof FileSystemFileHandle === 'undefined' || !('createWritable' in FileSystemFileHandle.prototype)) {
+      throw new DiscError('This browser cannot keep an unpacked disc. Unzip it and pick the .iso, or use a current Chrome or Edge.');
+    }
+    const reused = await readCached(dir, key);
+    if (reused) return { ...reused, reused: true };
+    await clearCache(null);
+    if (navigator.storage.estimate) {
+      const { quota = 0, usage = 0 } = await navigator.storage.estimate();
+      const need = (expectedSize || packedSize * 1.1) + (64 << 20);
+      if (quota && quota - usage < need) {
+        throw new DiscError('Not enough free browser storage to unpack it (needs ' + gb(need) + ', ' + gb(Math.max(0, quota - usage)) + ' free). Free up disk space, or unzip the disc and pick the .iso.');
+      }
+    }
+    if (navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    const handle = await dir.getFileHandle(key + '.iso', { create: true });
+    let ok = false;
+    try {
+      const writable = await handle.createWritable({ keepExistingData: false });
+      const read = meter(onProgress, packedSize, false);
+      const written = meter(null, expectedSize, expectedCrc !== undefined);
+      try {
+        await input.pipeThrough(read.transform).pipeThrough(new DecompressionStream(format)).pipeThrough(written.transform).pipeTo(writable, { signal });
+      } catch (e) {
+        if (signal && signal.aborted) throw new DiscError('Unpacking cancelled.');
+        if (e && e.name === 'QuotaExceededError') throw new DiscError('The browser ran out of storage while unpacking ' + meta.name + '. Free up disk space, or unzip the disc and pick the .iso.');
+        throw new DiscError(meta.source + ' is damaged and could not be unpacked (' + (e && e.message ? e.message : e) + ').');
+      }
+      const { done, crc } = written.result();
+      if (expectedSize !== undefined && done !== expectedSize) throw new DiscError(meta.source + ' is damaged: ' + meta.name + ' unpacked to the wrong size.');
+      if (format === 'gzip' && meta.sizeMod32 !== undefined && (done % 4294967296) !== meta.sizeMod32) throw new DiscError(meta.source + ' is damaged: it unpacked to the wrong size.');
+      if (expectedCrc !== undefined && crc !== expectedCrc) throw new DiscError(meta.source + ' is damaged: ' + meta.name + ' fails its checksum. Download it again.');
+      const record = { ...meta, size: done, unpackedAt: Date.now() };
+      const metaWriter = await (await dir.getFileHandle(key + '.json', { create: true })).createWritable();
+      await metaWriter.write(JSON.stringify(record));
+      await metaWriter.close();
+      ok = true;
+      return { image: await handle.getFile(), meta: record, reused: false };
+    } finally {
+      if (!ok) await clearCache(null);
+    }
+  }
+
+  // The result: { disc, name, size, source, how, raw, cacheKey }; `how` is 'file', 'zip-stored', 'unpacked' or 'cached'.
+  async function finish(blob, name, fields) {
+    const { disc, raw } = await unwrapRawSectors(blob, name);
+    return { disc, name, size: disc.size, raw, ...fields };
+  }
+
+  async function open(file, { onProgress, signal } = {}) {
+    const name = file.name || 'disc';
+    if (UNSUPPORTED.test(name)) throw new DiscError(name + ' cannot be read in the browser. Unpack it (7-Zip opens .7z and .rar) and pick the .iso, or use .zip.');
+    if (/\.cue$/i.test(name)) throw new DiscError('Pick the .bin file that ' + name + ' names, not the .cue sheet.');
+    if (/\.zip$/i.test(name)) {
+      const entry = pickZipEntry(file, await readZipDirectory(file));
+      const inner = baseName(entry.name);
+      if (entry.flags & 1) throw new DiscError(name + ' is password-protected. Unpack it and pick the .iso.');
+      const start = await entryDataStart(file, entry);
+      if (entry.method === 0) {
+        if (entry.packed !== entry.size) throw new DiscError(name + ' is damaged: ' + inner + ' has two different sizes.');
+        return finish(new File([file.slice(start, start + entry.size)], inner), inner, { source: name, how: 'zip-stored' });
+      }
+      if (entry.method !== 8) {
+        const methods = { 9: 'Deflate64', 12: 'BZip2', 14: 'LZMA', 93: 'Zstandard', 95: 'XZ', 98: 'PPMd' };
+        throw new DiscError(name + ' uses ' + (methods[entry.method] || 'compression method ' + entry.method) + ', which browsers cannot unpack. Re-zip it with Deflate or Store, or pick the .iso.');
+      }
+      const key = hashKey([name, file.size, file.lastModified, entry.name, entry.crc, entry.size].join('|'));
+      const out = await unpack({
+        key, input: file.slice(start, start + entry.packed).stream(), packedSize: entry.packed, format: 'deflate-raw',
+        expectedSize: entry.size, expectedCrc: entry.crc, meta: { name: inner, source: name }, onProgress, signal,
+      });
+      return finish(new File([out.image], inner), inner, { source: name, how: out.reused ? 'cached' : 'unpacked', cacheKey: key });
+    }
+    if (/\.gz$/i.test(name)) {
+      const inner = name.replace(/\.gz$/i, '') || 'disc.iso';
+      const trailer = await bytesOf(file, Math.max(0, file.size - 4), file.size);
+      const sizeMod32 = trailer.length === 4 ? new DataView(trailer.buffer).getUint32(0, true) : undefined;
+      const key = hashKey([name, file.size, file.lastModified].join('|'));
+      const out = await unpack({
+        key, input: file.stream(), packedSize: file.size, format: 'gzip',
+        meta: { name: inner, source: name, sizeMod32 }, onProgress, signal,
+      });
+      return finish(new File([out.image], inner), inner, { source: name, how: out.reused ? 'cached' : 'unpacked', cacheKey: key });
+    }
+    return finish(file, name, { source: name, how: 'file' });
+  }
+
+  // The disc unpacked on an earlier visit, if one is complete.
+  async function restore() {
+    const dir = await cacheDir(false);
+    if (!dir) return null;
+    for await (const fileName of dir.keys()) {
+      if (!fileName.endsWith('.json')) continue;
+      const key = fileName.slice(0, -5);
+      const found = await readCached(dir, key);
+      if (found) return finish(new File([found.image], found.meta.name), found.meta.name, { source: found.meta.source, how: 'cached', cacheKey: key });
+    }
+    return null;
+  }
+
+  // The ISO 9660 volume name, or '' when the image has no primary volume descriptor where a PS2 disc keeps it.
+  async function volumeLabel(disc) {
+    const pvd = await bytesOf(disc, 16 * SECTOR, 16 * SECTOR + 72);
+    if (pvd.length < 72 || pvd[0] !== 1 || new TextDecoder().decode(pvd.subarray(1, 6)) !== 'CD001') return null;
+    return new TextDecoder().decode(pvd.subarray(40, 72)).trim();
+  }
+
+  // The file to use from a drop or a picker: an archive or image first, whatever is left otherwise.
+  function pickFromList(files) {
+    const list = [...files].filter((f) => !/\.state$/i.test(f.name));
+    return list.find((f) => isArchiveName(f.name)) || list.find((f) => isImageName(f.name)) || list[0] || null;
+  }
+
+  return { open, restore, clearCache, cachedBytes, volumeLabel, pickFromList, DiscError, crc32, RawSectorDisc };
+})();
+</script>
 <template id="engine">{{{ SCRIPT }}}</template>
 <script>
 const statusEl = document.getElementById('status');
@@ -889,7 +1254,7 @@ function fitCanvas() {
   if (canvas.width !== width || canvas.height !== height) {
     canvas.width = width;
     canvas.height = height;
-    if (Module.running && Module._ps2web_resize) Module._ps2web_resize(width, height);
+    if (typeof Module !== 'undefined' && Module.running && Module._ps2web_resize) Module._ps2web_resize(width, height);
   }
 }
 window.addEventListener('resize', fitCanvas);
@@ -1176,6 +1541,8 @@ canvas.addEventListener('wheel', (e) => {
 
 window.addEventListener('keydown', (e) => {
   if (e.target && (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT')) return;
+  // while the launcher is up, Enter and Space must still press its buttons
+  if (document.getElementById('overlay')) return;
   if (e.code === 'KeyM' && !e.repeat && keyPreset === 'modern' && Module.running) {
     e.preventDefault();
     toggleMouseLook();
@@ -1693,10 +2060,15 @@ const countShown = () => {
   requestAnimationFrame(countShown);
 };
 requestAnimationFrame(countShown);
+const serverDiscUrl = params.get('disc') || 'disc.iso';
+// a host that answers unknown paths with its index page would otherwise look like a 2 KB disc
+const serverDiscProbe = (guestRoom || missing.length ? Promise.resolve(null) : fetch(serverDiscUrl, { method: 'HEAD', cache: 'no-store' }))
+  .then((r) => (r && r.ok && !/^text\/html/i.test(r.headers.get('content-type') || '') ? Number(r.headers.get('content-length')) || 0 : 0))
+  .catch(() => 0);
 var Module = {
   canvas,
   arguments: ['/game/core.elf'].concat(params.has('arg') ? ['--arg', params.get('arg')] : [], aspect === '16:9' ? ['--widescreen'] : [], params.getAll('press').flatMap((p) => p.split(',').flatMap((x) => ['--press', x]))),
-  discUrl: params.get('disc') || 'disc.iso',
+  discUrl: serverDiscUrl,
   stateUrl: params.get('state'),
   noSurface: params.has('nosurface'),
   noCard: params.has('nocard'),
@@ -1760,11 +2132,11 @@ var Module = {
     Module.addRunDependency('disc');
     const probeServerState = params.get('state') ? Promise.resolve(false) : fetch('los_santos.state', { method: 'HEAD' }).then((r) => r.ok).catch(() => false);
     Promise.all([
-      fetch(Module.discUrl, { method: 'HEAD' }).catch(() => null),
+      serverDiscProbe,
       chooseGpu().catch((e) => 'GPU check failed: ' + e),
       probeServerState,
-    ]).then(([r, gpu, hasLsState]) => {
-      Module.discSize = r && r.ok ? (Number(r.headers.get('content-length')) || 0) : 0;
+    ]).then(([size, gpu, hasLsState]) => {
+      Module.discSize = size;
       Module.gpuInfo = gpu;
       Module.hasLosSantosState = !!hasLsState;
       document.getElementById('l-gpu-badge').textContent = gpu;
@@ -1773,7 +2145,7 @@ var Module = {
         help.textContent = Module.gpuHelp;
         help.hidden = false;
       }
-      statusEl.textContent = (Module.discSize ? 'Disc ' + (Module.discSize / 1073741824).toFixed(2) + ' GB' : 'Select a local GTA:SA ISO to play') + ', ' + gpu;
+      statusEl.textContent = discStatus() + ', ' + gpu;
       refreshLauncher();
       Module.removeRunDependency('disc');
     });
@@ -1905,24 +2277,71 @@ window.addEventListener('gamepadconnected', updatePadBanner);
 window.addEventListener('gamepaddisconnected', updatePadBanner);
 updatePadBanner();
 
+const isoProgress = document.getElementById('iso-progress');
+const isoProgressFill = document.getElementById('iso-progress-fill');
+const isoBrowse = document.getElementById('iso-browse');
+const isoForget = document.getElementById('iso-forget');
+// the disc picked in the launcher: { name, size, source, how, raw, label, cacheKey } once open, plus `busy` while unpacking
+let localDisc = null, discBusy = null, discError = '';
+const sizeText = (bytes) => (bytes >= 1073741824 ? (bytes / 1073741824).toFixed(2) + ' GB' : Math.max(1, Math.round(bytes / 1048576)) + ' MB');
+
+function discStatus() {
+  if (Module.discFile) return 'Disc ' + sizeText(Module.discFile.size) + ' from ' + localDisc.source;
+  if (Module.discSize) return 'Disc ' + sizeText(Module.discSize);
+  return 'Pick your GTA:SA disc to play';
+}
+function describeLocalDisc() {
+  const parts = [sizeText(localDisc.size)];
+  if (localDisc.label) parts.push(localDisc.label);
+  if (localDisc.how === 'file') parts.push('streaming from your disk');
+  else if (localDisc.how === 'zip-stored') parts.push('read inside ' + localDisc.source + ' without unpacking');
+  else if (localDisc.how === 'unpacked') parts.push('unpacked from ' + localDisc.source + ' into browser storage');
+  else parts.push('unpacked from ' + localDisc.source + ' on an earlier visit');
+  if (localDisc.raw) parts.push('raw 2352-byte CD sectors');
+  return parts.join(' · ');
+}
+
 function refreshLauncher() {
   if (guestRoom || missing.length) return;
-  const hasDisc = !!(Module.discFile || Module.discSize > 0);
+  const hasDisc = !discBusy && !!(Module.discFile || Module.discSize > 0);
   isoDrop.classList.toggle('ready', hasDisc);
-  if (Module.discFile) {
-    isoTitle.textContent = 'Local ISO: ' + Module.discFile.name;
-    isoMeta.textContent = (Module.discFile.size / 1073741824).toFixed(2) + ' GB' + (Module.discLabel ? ' · ' + Module.discLabel : '') + ' · Streaming directly from disk';
+  isoDrop.classList.toggle('busy', !!discBusy);
+  isoMeta.classList.toggle('error', !!discError && !discBusy);
+  isoProgress.hidden = !discBusy;
+  isoBrowse.textContent = discBusy ? 'Cancel' : 'Browse…';
+  isoForget.hidden = !!discBusy || !localDisc || !localDisc.cacheKey;
+  if (discBusy) {
+    const p = discBusy.progress;
+    isoTitle.textContent = 'Unpacking ' + discBusy.name + '…';
+    if (p && p.total) {
+      const left = p.rate > 0 ? (p.total - p.done) / p.rate : 0;
+      isoProgressFill.style.width = (p.done / p.total * 100).toFixed(1) + '%';
+      isoMeta.textContent = Math.floor(p.done / p.total * 100) + '% · ' + sizeText(p.done) + ' of ' + sizeText(p.total) + ' read · ' +
+                            (p.rate / 1048576).toFixed(0) + ' MB/s' + (left > 1 ? ' · about ' + (left > 90 ? Math.round(left / 60) + ' min' : Math.round(left) + ' s') + ' left' : '');
+    } else {
+      isoProgressFill.style.width = '0';
+      isoMeta.textContent = 'Reading the archive… Only needed once, the unpacked disc is kept in browser storage.';
+    }
+  } else if (Module.discFile) {
+    isoTitle.textContent = 'Local disc: ' + localDisc.name;
+    isoMeta.textContent = describeLocalDisc();
   } else if (Module.discSize > 0) {
-    isoTitle.textContent = 'Disc Ready (' + (Module.discSize / 1073741824).toFixed(2) + ' GB)';
-    isoMeta.textContent = 'Serving ' + Module.discUrl + ' · Drop or browse to use a different local .iso';
+    isoTitle.textContent = 'Disc Ready (' + sizeText(Module.discSize) + ')';
+    isoMeta.textContent = 'Serving ' + Module.discUrl + ' · Drop or browse to use a disc of your own instead';
   } else {
-    isoTitle.textContent = 'Select GTA: San Andreas PS2 ISO';
-    isoMeta.textContent = 'Drop a .iso file here or click Browse ISO — read locally via File.slice(), never uploaded';
+    isoTitle.textContent = discError ? 'Could not open that disc' : 'Select your GTA: San Andreas PS2 disc';
+    isoMeta.textContent = discError || 'Drop a .iso, .bin, or a .zip / .gz holding one here, or click Browse — read locally, never uploaded';
   }
+  if (discError && Module.discFile) {
+    isoMeta.textContent = discError;
+    isoMeta.classList.add('error');
+  }
+  isoTitle.title = isoTitle.scrollWidth > isoTitle.clientWidth ? isoTitle.textContent : '';
   const canStart = !!Module.runtimeReady && hasDisc;
   startBtn.disabled = !canStart;
   if (!Module.runtimeReady) startBtn.textContent = 'Loading engine…';
-  else if (!hasDisc) startBtn.textContent = 'Select ISO to Play';
+  else if (discBusy) startBtn.textContent = 'Unpacking disc…';
+  else if (!hasDisc) startBtn.textContent = 'Select Disc to Play';
   else if (Module.stateBytes) startBtn.textContent = 'Start with ' + Module.stateFileName;
   else if (Module.stateUrl) startBtn.textContent = 'Start (' + Module.stateUrl + ')';
   else startBtn.textContent = 'Play (Boot Disc)';
@@ -1934,47 +2353,135 @@ function refreshLauncher() {
   if (lStateClear) lStateClear.hidden = !Module.stateBytes;
 }
 
-async function selectLocalIso(file) {
-  if (!file) return;
-  Module.discFile = file;
-  Module.discSize = file.size;
-  Module.discLabel = '';
-  try {
-    const pvd = new Uint8Array(await file.slice(32768, 32768 + 128).arrayBuffer());
-    const sig = new TextDecoder().decode(pvd.subarray(1, 6));
-    if (sig === 'CD001') {
-      const vol = new TextDecoder().decode(pvd.subarray(40, 72)).trim();
-      Module.discLabel = vol || 'ISO-9660 PS2 Disc';
-    } else {
-      Module.discLabel = 'Warning: ISO-9660 header not found';
-    }
-  } catch (e) {}
-  statusEl.textContent = 'Local ISO ' + (file.size / 1073741824).toFixed(2) + ' GB, ' + (Module.gpuInfo || '');
-  refreshLauncher();
+async function useDisc(opened) {
+  let label = null;
+  try { label = await DiscSource.volumeLabel(opened.disc); } catch (e) {}
+  localDisc = { ...opened, label: label === null ? '' : (label || 'ISO 9660 disc') };
+  Module.discFile = opened.disc;
+  Module.discSize = opened.disc.size;
+  discError = label === null ? 'This does not look like a PS2 disc image (no ISO 9660 volume found). It may not boot.' : '';
+  if (Module.gpuInfo) statusEl.textContent = discStatus() + ', ' + Module.gpuInfo;
 }
 
-document.getElementById('iso-browse').addEventListener('click', (e) => { e.stopPropagation(); isoInput.click(); });
-isoDrop.addEventListener('click', () => isoInput.click());
-isoDrop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); isoInput.click(); } });
-isoInput.addEventListener('change', () => { const f = isoInput.files[0]; isoInput.value = ''; selectLocalIso(f); });
-for (const ev of ['dragenter', 'dragover']) {
-  isoDrop.addEventListener(ev, (e) => { e.preventDefault(); isoDrop.classList.add('drag'); });
+// one disc job at a time: a new pick cancels the unpacking in progress and waits for it to clean up
+let discQueue = Promise.resolve();
+function selectDisc(file) {
+  if (!file || !document.getElementById('overlay')) return;
+  if (discBusy) discBusy.abort.abort();
+  const run = async () => {
+    const abort = new AbortController();
+    const job = { name: file.name, abort, progress: null };
+    let showBusy = setTimeout(() => { discBusy = job; refreshLauncher(); }, 150);
+    try {
+      const opened = await DiscSource.open(file, {
+        signal: abort.signal,
+        onProgress: (progress) => {
+          clearTimeout(showBusy);
+          job.progress = progress;
+          discBusy = job;
+          refreshLauncher();
+        },
+      });
+      clearTimeout(showBusy);
+      discBusy = null;
+      await useDisc(opened);
+      if (opened.how === 'cached') note('Using the copy of ' + opened.name + ' unpacked earlier');
+      else if (opened.how === 'unpacked') note('Unpacked ' + opened.name + ', it is kept for the next visit');
+    } catch (error) {
+      clearTimeout(showBusy);
+      discBusy = null;
+      const cancelled = abort.signal.aborted;
+      if (!cancelled || !Module.discFile) discError = cancelled ? 'Unpacking cancelled.' : (error instanceof DiscSource.DiscError ? error.message : 'Could not read ' + file.name + ': ' + (error && error.message ? error.message : error));
+      if (!(error instanceof DiscSource.DiscError)) console.warn('[disc]', error);
+      if (localDisc && localDisc.cacheKey && !(await DiscSource.restore())) {
+        // unpacking a new archive cleared the old copy before failing
+        localDisc = null;
+        Module.discFile = null;
+        Module.discSize = await serverDiscProbe;
+      }
+    }
+    refreshLauncher();
+  };
+  discQueue = discQueue.then(run, run);
 }
-for (const ev of ['dragleave', 'drop']) {
-  isoDrop.addEventListener(ev, (e) => { e.preventDefault(); isoDrop.classList.remove('drag'); });
+
+// the disc unpacked on an earlier visit, when the server has none; queued so it never races a disc picked meanwhile
+async function restoreUnpackedDisc() {
+  if (await serverDiscProbe) return;
+  const run = async () => {
+    if (Module.discFile || !document.getElementById('overlay')) return;
+    try {
+      const opened = await DiscSource.restore();
+      if (opened && !Module.discFile) await useDisc(opened);
+    } catch (e) {
+      console.warn('[disc] could not read the unpacked copy', e);
+    }
+    refreshLauncher();
+  };
+  discQueue = discQueue.then(run, run);
 }
-isoDrop.addEventListener('drop', (e) => {
-  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-  if (f && f.name.toLowerCase().endsWith('.state')) {
-    f.arrayBuffer().then((buf) => {
-      Module.stateBytes = new Uint8Array(buf);
-      Module.stateFileName = f.name;
-      lStatePick.textContent = f.name;
-      refreshLauncher();
-    });
-  } else if (f) {
-    selectLocalIso(f);
-  }
+if (!guestRoom && !missing.length) restoreUnpackedDisc();
+
+isoForget.addEventListener('click', async (e) => {
+  e.stopPropagation();
+  if (!localDisc || !localDisc.cacheKey || discBusy || Module.running) return;
+  if (!confirm('Delete the unpacked copy of ' + localDisc.name + ' (' + sizeText(localDisc.size) + ') from browser storage? The next visit unpacks ' + localDisc.source + ' again.')) return;
+  localDisc = null;
+  Module.discFile = null;
+  Module.discSize = await serverDiscProbe;
+  discError = '';
+  await DiscSource.clearCache(null);
+  note('Deleted the unpacked disc');
+  refreshLauncher();
+});
+isoBrowse.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (discBusy) discBusy.abort.abort();
+  else isoInput.click();
+});
+isoDrop.addEventListener('click', () => { if (!discBusy) isoInput.click(); });
+isoDrop.addEventListener('keydown', (e) => {
+  if (e.target !== isoDrop || (e.key !== 'Enter' && e.key !== ' ')) return;
+  e.preventDefault();
+  if (!discBusy) isoInput.click();
+});
+isoInput.addEventListener('change', () => { const f = DiscSource.pickFromList(isoInput.files); isoInput.value = ''; selectDisc(f); });
+
+function takeStateFile(f) {
+  f.arrayBuffer().then((buf) => {
+    Module.stateBytes = new Uint8Array(buf);
+    Module.stateFileName = f.name;
+    lStatePick.textContent = f.name;
+    refreshLauncher();
+  });
+}
+// files dropped anywhere on the launcher are taken, and a drop anywhere else never navigates away from a running game
+let dragDepth = 0;
+const draggingFiles = (e) => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+window.addEventListener('dragenter', (e) => {
+  if (!draggingFiles(e) || !document.getElementById('overlay')) return;
+  ++dragDepth;
+  isoDrop.classList.add('drag');
+});
+window.addEventListener('dragleave', () => {
+  if (dragDepth && !--dragDepth) isoDrop.classList.remove('drag');
+});
+window.addEventListener('dragover', (e) => {
+  if (!draggingFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = document.getElementById('overlay') && !guestRoom ? 'copy' : 'none';
+});
+window.addEventListener('drop', (e) => {
+  if (!draggingFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  isoDrop.classList.remove('drag');
+  if (!document.getElementById('overlay') || guestRoom || missing.length) return;
+  const files = [...e.dataTransfer.files];
+  const state = files.find((f) => /\.state$/i.test(f.name));
+  if (state) takeStateFile(state);
+  const disc = DiscSource.pickFromList(files);
+  if (disc) selectDisc(disc);
 });
 
 lStatePick.addEventListener('click', () => lStateInput.click());
@@ -1984,17 +2491,14 @@ lStateClear.addEventListener('click', () => {
   lStatePick.textContent = 'Load .state file…';
   refreshLauncher();
 });
-lStateInput.addEventListener('change', async () => {
+lStateInput.addEventListener('change', () => {
   const f = lStateInput.files[0];
   lStateInput.value = '';
-  if (!f) return;
-  Module.stateBytes = new Uint8Array(await f.arrayBuffer());
-  Module.stateFileName = f.name;
-  lStatePick.textContent = f.name;
-  refreshLauncher();
+  if (f) takeStateFile(f);
 });
 
 async function launchGame(overrideStateUrl) {
+  if (discBusy || !document.getElementById('overlay')) return;
   if (overrideStateUrl) Module.stateUrl = overrideStateUrl;
   if (Module.ENV) Module.ENV.PS2_SCALE = scale;
   rebuildArgs();

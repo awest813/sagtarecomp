@@ -36,9 +36,10 @@ function withIsolationHeaders(headers, contentType, cacheControl) {
   return h;
 }
 
+// null when the header should be ignored (absent, malformed or several ranges), false when it cannot be satisfied
 function parseRange(rangeHeader, size) {
-  const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader || '');
-  if (!m) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec((rangeHeader || '').trim());
+  if (!m || (!m[1] && !m[2])) return null;
   let start = m[1] ? Number(m[1]) : 0;
   let end = m[2] ? Number(m[2]) : size - 1;
   if (!m[1] && m[2]) {
@@ -46,7 +47,7 @@ function parseRange(rangeHeader, size) {
     start = Math.max(0, size - suffix);
     end = size - 1;
   }
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= size || end < start) return null;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= size || end < start) return false;
   end = Math.min(end, size - 1);
   return { offset: start, length: end - start + 1, end };
 }
@@ -75,16 +76,16 @@ export default {
           if (head.httpEtag) headers.set('ETag', head.httpEtag);
           return new Response(null, { status: 200, headers });
         }
-      } else if (rangeHeader) {
-        const head = await env.ASSETS_R2.head(key);
-        if (head) {
-          const range = parseRange(rangeHeader, head.size);
-          if (!range) {
-            return new Response('Range Not Satisfiable', {
-              status: 416,
-              headers: withIsolationHeaders({ 'Content-Range': `bytes */${head.size}` }),
-            });
-          }
+      } else {
+        const head = rangeHeader ? await env.ASSETS_R2.head(key) : null;
+        const range = head ? parseRange(rangeHeader, head.size) : null;
+        if (range === false) {
+          return new Response('Range Not Satisfiable', {
+            status: 416,
+            headers: withIsolationHeaders({ 'Content-Range': `bytes */${head.size}` }),
+          });
+        }
+        if (range) {
           const obj = await env.ASSETS_R2.get(key, { range: { offset: range.offset, length: range.length } });
           if (obj) {
             const headers = withIsolationHeaders({}, contentTypeFor(key), cacheControl);
@@ -94,7 +95,6 @@ export default {
             return new Response(obj.body, { status: 206, headers });
           }
         }
-      } else {
         const obj = await env.ASSETS_R2.get(key);
         if (obj) {
           const headers = withIsolationHeaders({}, contentTypeFor(key), cacheControl);

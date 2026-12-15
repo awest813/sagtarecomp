@@ -91,6 +91,10 @@ build/native-mygame/ps2run games/mygame/disc/SLUS_123.45 --disc games/mygame/dis
 
 `--fullscreen` starts in fullscreen and F11 switches back and forth. `--widescreen` is the 16:9 setting, and `--patches games/mygame/patches.txt` writes the patches `port.sh` collected, which it prints in the line to run. `PS2_SCALE=2` or `3` raises the internal resolution. As in the browser, the emulation, vector unit 1 and the GS each run on their own thread, which takes God of War II from 43 to 60 frames per second at the native resolution on the test laptop; `PS2_ONE_THREAD=1` puts everything back on one thread. The memory card file uses the same layout as the page's exported cards. On a Steam Deck the runner can be added to Steam as a non-Steam game, though nobody has tried it on one yet.
 
+## Picking a disc in the page
+
+When the server has no `disc.iso` to stream, as on a static host, the page asks for the disc on your own machine. Pick or drop a `.iso`, a CD's `.bin` with its raw 2352-byte sectors, or a `.zip` or `.gz` holding one of them; nothing is uploaded. An ISO stored in a zip without compression is read in place. A compressed one has to be unpacked once, because deflate cannot be read from the middle: the page writes the image into the browser's private file storage (OPFS) with a progress bar, checks it against the archive's CRC, and offers the same copy again on the next visit until **Forget copy** deletes it. Only one unpacked disc is kept, and it needs as much free disk space as the ISO. `.7z`, `.rar` and zips packed with other methods than Store and Deflate are not read; unpack those first. `node tests/web_disc_source_test.js` checks this reader in headless Chromium.
+
 ## Saves
 
 The page puts a memory card in slot 1 and keeps it in the browser's storage for the address you play from, so progress survives a reload. Games format and use it as they would a real card. **Export card** downloads it as a `.ps2` file in the layout PCSX2 uses, and **Import card** puts such a file back in the slot, so a card can travel between browsers or come from PCSX2. `?nocard` starts with the slot empty.
