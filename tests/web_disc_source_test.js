@@ -23,7 +23,7 @@ if (!moduleSource) throw new Error('web/shell.html has no <script id="disc-sourc
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'disc-source-'));
 
 // Fixtures are written by Python's zipfile, the way most archives are made, plus hand-built Zip64 and odd methods.
-execFileSync('python3', ['-I', '-c', String.raw`
+execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-I', '-c', String.raw`
 import gzip, os, random, struct, sys, zipfile, zlib
 out = sys.argv[1]
 random.seed(7)
