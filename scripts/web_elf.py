@@ -49,9 +49,14 @@ def main():
     else:
         chosen = disc_exe
 
+    def same_bytes(a, b):
+        return os.path.getsize(a) == os.path.getsize(b) and open(a, 'rb').read() == open(b, 'rb').read()
+
+    # a copy of the disc's executable (such as a core.elf copied out of it) is still read from the disc
     from_disc = disc_exe and not embed and (chosen == disc_exe or (patched and chosen == patched[0]
                                                                    and os.path.basename(chosen) == program
-                                                                   and os.path.isfile(os.path.join(game, 'patches.txt'))))
+                                                                   and os.path.isfile(os.path.join(game, 'patches.txt')))
+                                            or (chosen and same_bytes(chosen, disc_exe)))
     if not from_disc:
         if not chosen or not os.path.isfile(chosen):
             sys.exit('no executable to build from: extract the disc with scripts/port.sh or port_win.py first')
