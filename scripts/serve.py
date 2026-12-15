@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Serves a web build and a disc image with HTTP range requests.
 
-usage: serve.py <build dir> <disc image> [port] [--host address] [--game <games/name>] [--record <dir for unrecorded VU1 programs>]
+usage: serve.py <build dir> [disc image] [port] [--host address] [--game <games/name>] [--record <dir for unrecorded VU1 programs>]
+
+Without a disc image the page asks for one on the player's own machine.
 
 With --game the page's findings are kept for the next port.sh run: VU1 programs
 the build lacks go to <games/name>/vu1 and entry points its interpreter met to
@@ -40,11 +42,13 @@ if '--host' in sys.argv:
     at = sys.argv.index('--host')
     HOST = sys.argv[at + 1]
     del sys.argv[at:at + 2]
-if len(sys.argv) < 3:
+if len(sys.argv) < 2:
     sys.exit(__doc__.strip().split('\n\n')[1])
 BUILD = os.path.abspath(sys.argv[1])
-DISC = os.path.abspath(sys.argv[2])
-PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 8620
+# the disc may be left out, and a lone number after the build is the port
+rest = sys.argv[2:]
+DISC = None if not rest or rest[0].isdigit() else os.path.abspath(rest.pop(0))
+PORT = int(rest[0]) if rest else 8620
 ROOMS = {}
 ROOMS_CHANGED = threading.Condition()
 ROOM_PATH = re.compile(r'^/room(?:/([A-Z2-9]{6})/([a-z0-9]{1,16}))?$')
@@ -59,7 +63,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path in ('/', '/index.html'):
             path = '/ps2web.html'
         if path == '/disc.iso':
-            return DISC if os.path.isfile(DISC) else None
+            return DISC if DISC and os.path.isfile(DISC) else None
         if path.endswith('/'):
             path += 'index.html'
         name = os.path.normpath(path.lstrip('/'))
@@ -238,9 +242,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 if not os.path.isdir(BUILD):
     sys.exit('no web build at %s, run scripts/port.sh or scripts/build_web.sh first' % BUILD)
-if not os.path.isfile(DISC):
+if DISC is None:
+    print('no disc image given, the page will ask for one', flush=True)
+elif not os.path.isfile(DISC):
     print('warning: %s does not exist, the page will ask for a disc image instead' % DISC, flush=True)
 elif DISC.lower().endswith(('.zip', '.7z', '.gz', '.cue')):
     print('note: the page streams %s as it is; serve the unpacked .iso, or leave the disc out and pick the archive in the page' % os.path.basename(DISC), flush=True)
-print('serving %s and %s on http://%s:%d/' % (BUILD, DISC, HOST, PORT))
+print('serving %s%s on http://%s:%d/' % (BUILD, ' and ' + DISC if DISC else '', HOST, PORT))
 http.server.ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

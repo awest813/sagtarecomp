@@ -41,29 +41,45 @@
   body.touch #menu button, body.touch #menu select { padding: 8px 12px; font-size: 14px; }
   #overlay { position: fixed; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center;
     background: radial-gradient(ellipse at 50% 25%, rgba(44, 34, 18, 0.85), rgba(8, 8, 12, 0.96)); padding: 16px; overflow-y: auto; }
-  #panel { display: flex; flex-direction: column; align-items: stretch; gap: 13px; width: 100%; max-width: 580px;
-    background: rgba(20, 20, 26, 0.95); border: 1px solid #2e313d; border-radius: 14px; padding: 22px 24px;
+  #panel { display: flex; flex-direction: column; align-items: stretch; gap: 14px; width: 100%; max-width: 580px; margin: auto;
+    background: rgba(20, 20, 26, 0.96); border: 1px solid #2e313d; border-radius: 14px; padding: 22px 24px;
     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65); text-align: left; }
-  .l-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-  .l-title { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: 0.02em; color: #fff; }
-  .l-sub { margin: 4px 0 0; font-size: 12px; color: #9aa4b8; }
-  .l-badge { font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px; background: rgba(232, 185, 84, 0.14);
-    color: var(--accent); border: 1px solid rgba(232, 185, 84, 0.35); white-space: nowrap; }
+  #panel button:focus-visible, #panel select:focus-visible, .dropzone:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .l-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title badge" "sub sub"; align-items: center; gap: 3px 12px; }
+  .l-head-text { display: contents; }
+  .l-title { grid-area: title; margin: 0; font-size: 22px; font-weight: 800; letter-spacing: 0.01em; color: #fff; line-height: 1.2; }
+  .l-sub { grid-area: sub; margin: 0; font-size: 12px; color: #9aa4b8; }
+  .l-badge { grid-area: badge; justify-self: end; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
+    background: rgba(152, 162, 179, 0.12); color: #b8c0cf; border: 1px solid rgba(152, 162, 179, 0.3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .l-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+  .l-badge.ok { background: rgba(72, 168, 104, 0.12); color: #6fd394; border-color: rgba(72, 168, 104, 0.4); }
+  .l-badge.warn { background: rgba(232, 185, 84, 0.12); color: var(--accent); border-color: rgba(232, 185, 84, 0.38); }
+  .l-badge.bad { background: rgba(230, 100, 100, 0.12); color: #f39a9a; border-color: rgba(230, 100, 100, 0.4); }
   .dropzone { border: 1.5px dashed #3c465e; border-radius: 10px; padding: 12px 14px; background: rgba(255,255,255,0.02);
-    display: flex; align-items: center; justify-content: space-between; gap: 12px; transition: border-color .15s, background .15s; cursor: pointer; }
-  .dropzone.ready { border-color: #48a868; border-style: solid; background: rgba(72, 168, 104, 0.08); }
-  .dropzone.drag { border-color: var(--accent); background: rgba(232, 185, 84, 0.12); }
-  .dz-info { min-width: 0; }
+    display: flex; align-items: center; gap: 12px; transition: border-color .15s, background .15s; cursor: pointer; }
+  .dropzone:hover { border-color: #56627f; background: rgba(255,255,255,0.035); }
+  .dropzone.ready { border-color: #48a868; border-style: solid; background: rgba(72, 168, 104, 0.07); }
+  .dropzone.failed { border-color: rgba(230, 100, 100, 0.55); }
+  .dropzone.drag { border-color: var(--accent); border-style: solid; background: rgba(232, 185, 84, 0.12); }
+  .dropzone.busy { border-color: var(--accent); border-style: solid; cursor: progress; }
+  .dz-icon { width: 34px; height: 34px; flex-shrink: 0; color: #6b7690; }
+  .dropzone.ready .dz-icon { color: #6fd394; }
+  .dropzone.failed .dz-icon { color: #f39a9a; }
+  .dropzone.busy .dz-icon, .dropzone.drag .dz-icon { color: var(--accent); }
+  .dropzone.busy .dz-icon { animation: dz-spin 1.6s linear infinite; }
+  @keyframes dz-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .dropzone.busy .dz-icon { animation: none; } }
+  .dz-info { flex: 1; min-width: 0; }
   .dz-title { font-weight: 600; color: #eef2fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .dz-meta { font-size: 12px; color: #98a2b3; margin-top: 2px; overflow-wrap: anywhere; }
+  .dz-meta { font-size: 12px; color: #98a2b3; margin-top: 2px; overflow-wrap: anywhere; line-height: 1.45; }
   .dz-meta.error { color: #f39a9a; }
-  .dz-info { flex: 1; }
+  .dz-meta.warn { color: #f0c97a; }
   .dz-btns { display: flex; gap: 6px; flex-shrink: 0; }
-  #iso-forget { background: #3a2830; }
-  .dz-progress { height: 5px; margin-top: 7px; border-radius: 3px; background: #262b38; overflow: hidden; }
+  .dz-btns button { padding: 6px 11px; }
+  .btn-quiet { background: transparent; color: #aeb6c6; border: 1px solid #3a4152; }
+  .dz-progress { height: 5px; margin-top: 8px; border-radius: 3px; background: #262b38; overflow: hidden; }
   .dz-progress[hidden] { display: none; }
   #iso-progress-fill { height: 100%; width: 0; background: var(--accent); transition: width .15s linear; }
-  .dropzone.busy { border-color: var(--accent); border-style: solid; cursor: progress; }
   .l-resume-card { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px;
     background: rgba(42, 58, 85, 0.32); border: 1px solid #354766; }
   .l-resume-card[hidden] { display: none; }
@@ -72,17 +88,38 @@
   .l-resume-title { font-weight: 600; font-size: 13px; color: #fff; }
   .l-resume-meta { font-size: 11.5px; color: #9aa8c2; margin-top: 2px; }
   .l-actions { display: flex; flex-wrap: wrap; gap: 10px; }
-  .btn-primary { flex: 1; min-width: 150px; padding: 11px 16px; font-size: 14px; font-weight: 700;
-    background: linear-gradient(180deg, #e8b954, #c9942c); color: #12100a; border-radius: 8px; }
-  .btn-secondary { flex: 1; min-width: 150px; padding: 11px 14px; font-size: 13.5px; font-weight: 600;
-    background: #24324a; color: #eef2fa; border: 1px solid #384c6e; border-radius: 8px; }
-  .l-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding-top: 8px; border-top: 1px solid #262934; }
-  .l-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #98a2b3; }
+  .btn-primary, .btn-secondary { flex: 1; min-width: 150px; padding: 11px 16px; font-size: 14px; font-weight: 700; border-radius: 8px; border: 1px solid transparent; }
+  .btn-primary { background: linear-gradient(180deg, #e8b954, #c9942c); color: #12100a; }
+  .btn-secondary { background: #24324a; color: #eef2fa; border-color: #384c6e; font-weight: 600; }
+  .btn-compact { flex: 0 0 auto; min-width: 0; padding: 8px 16px; font-size: 13px; }
+  #panel .btn-primary:disabled, #panel .btn-secondary:disabled { background: #22252f; color: #858ea1; border-color: #2e3240; opacity: 1; }
+  .l-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; padding-top: 12px; border-top: 1px solid #262934; }
+  .l-field { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: #98a2b3; min-width: 0; }
   .l-field select { width: 100%; }
   .l-state-row { display: flex; gap: 6px; }
-  .l-state-row button:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .l-state-row button { padding: 5px 8px; }
+  .l-state-row button:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #l-state-clear { flex: 0 0 auto; background: #3a2830; }
   .l-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12px; color: #8c96aa; }
-  #help { margin: 0; line-height: 1.5; color: #f0c97a; background: rgba(232, 185, 84, 0.08); border: 1px solid rgba(232, 185, 84, 0.28); border-radius: 8px; padding: 8px 10px; font-size: 12px; }
+  .l-footer button { padding: 5px 12px; }
+  #help { margin: 0; line-height: 1.5; color: #f0c97a; background: rgba(232, 185, 84, 0.07); border: 1px solid rgba(232, 185, 84, 0.25);
+    border-left: 3px solid var(--accent); border-radius: 8px; padding: 9px 11px; font-size: 12px; overflow-wrap: anywhere; }
+  #help code { font: 11.5px ui-monospace, monospace; background: rgba(0, 0, 0, 0.3); padding: 1px 4px; border-radius: 3px; }
+  #panel.blocked .dropzone, #panel.blocked .l-grid, #panel.blocked .l-resume-card, #panel.blocked .l-footer,
+  #panel.joining .dropzone, #panel.joining .l-resume-card, #panel.joining .l-field:not(.keep) { display: none; }
+  #panel.joining .l-grid { grid-template-columns: minmax(0, 1fr); }
+  @media (max-width: 520px) {
+    #overlay { padding: 10px; align-items: flex-start; }
+    #panel { padding: 18px 16px; gap: 12px; }
+    .l-title { font-size: 20px; }
+    .l-head { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "sub" "badge"; }
+    .l-badge { justify-self: start; margin-top: 5px; }
+    .dropzone { flex-wrap: wrap; }
+    .dz-icon { width: 28px; height: 28px; }
+    .dz-info { flex-basis: calc(100% - 44px); }
+    .dz-btns { width: 100%; justify-content: flex-end; }
+    .l-grid { grid-template-columns: minmax(0, 1fr); }
+  }
   #controls-modal, #saves-modal { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center;
     background: rgba(0, 0, 0, 0.74); padding: 16px; }
   #controls-modal[hidden], #saves-modal[hidden] { display: none; }
@@ -239,60 +276,61 @@
 <div id="toast" role="status" aria-live="polite"></div>
 <button id="exit-fullscreen" type="button">Exit fullscreen</button>
 <div id="overlay">
-  <div id="panel">
+  <div id="panel" role="dialog" aria-labelledby="l-title">
     <div class="l-head">
-      <div>
-        <h1 class="l-title">GTA: San Andreas</h1>
-        <p class="l-sub">PS2 Static Recompilation · WebAssembly SIMD + WebGPU</p>
+      <div class="l-head-text">
+        <h1 class="l-title" id="l-title">GTA: San Andreas</h1>
+        <p class="l-sub">PlayStation 2 · statically recompiled for WebAssembly and WebGPU</p>
       </div>
-      <span class="l-badge" id="l-gpu-badge">Checking GPU…</span>
+      <span class="l-badge" id="l-gpu-badge">Checking graphics…</span>
     </div>
-    <div id="iso-drop" class="dropzone" role="button" tabindex="0" aria-describedby="iso-meta" title="Click to choose your PS2 disc image (.iso, .bin, .img, or one inside a .zip or .gz), or drop it here">
+    <div id="iso-drop" class="dropzone" role="button" tabindex="0" aria-labelledby="iso-title" aria-describedby="iso-meta" title="Choose your disc image, or drop it here">
+      <svg class="dz-icon" viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="15" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="17" cy="17" r="4.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M17 5.5a11.5 11.5 0 0 1 11.5 11.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity="0.55"/></svg>
       <div class="dz-info">
-        <div class="dz-title" id="iso-title">Checking for disc image…</div>
-        <div class="dz-meta" id="iso-meta" aria-live="polite">Drop your GTA:SA disc (.iso, .bin or a .zip of one) here or click Browse — read locally, never uploaded</div>
+        <div class="dz-title" id="iso-title">Looking for a disc…</div>
+        <div class="dz-meta" id="iso-meta" aria-live="polite">One moment</div>
         <div class="dz-progress" id="iso-progress" role="progressbar" aria-label="Unpacking the disc" aria-valuemin="0" aria-valuemax="100" hidden><div id="iso-progress-fill"></div></div>
       </div>
       <div class="dz-btns">
-        <button id="iso-forget" type="button" hidden title="Delete the unpacked copy of the disc kept in browser storage">Forget copy</button>
+        <button id="iso-forget" class="btn-quiet" type="button" hidden title="Delete the unpacked copy kept in this browser's storage">Delete copy</button>
         <button id="iso-browse" type="button">Browse…</button>
       </div>
       <input id="iso-file" type="file" accept=".iso,.bin,.img,.zip,.gz,.cue" hidden>
     </div>
     <div id="l-resume-card" class="l-resume-card" hidden>
-      <img id="l-resume-thumb" class="l-resume-thumb" alt="Saved frame preview" hidden>
+      <img id="l-resume-thumb" class="l-resume-thumb" alt="" hidden>
       <div class="l-resume-info">
-        <div class="l-resume-title" id="l-resume-title">Browser Save Ready</div>
+        <div class="l-resume-title" id="l-resume-title">Continue</div>
         <div class="l-resume-meta" id="l-resume-meta"></div>
       </div>
-      <button id="l-continue-btn" class="btn-primary" style="flex:0 0 auto;min-width:auto;padding:8px 14px;font-size:13px" disabled>Continue</button>
+      <button id="l-continue-btn" class="btn-primary btn-compact" type="button" disabled>Continue</button>
     </div>
-    <p id="help" hidden></p>
+    <p id="help" role="note" hidden></p>
     <div class="l-actions">
-      <button id="start" class="btn-primary" disabled>Loading…</button>
-      <button id="start-state" class="btn-secondary" hidden disabled>Resume Los Santos</button>
+      <button id="start" class="btn-primary" type="button" disabled>Loading…</button>
+      <button id="start-state" class="btn-secondary" type="button" hidden disabled title="Load los_santos.state from the server and skip the intro">Start in Los Santos</button>
     </div>
     <div class="l-grid">
       <label class="l-field">Resolution
-        <select id="l-scale"><option value="1">1× Native (PS2)</option><option value="2">2× HD (1280×896)</option><option value="3">3× HD (1920×1344)</option></select>
+        <select id="l-scale"><option value="1">1× native (640×448)</option><option value="2">2× HD (1280×896)</option><option value="3">3× HD (1920×1344)</option></select>
       </label>
-      <label class="l-field">Aspect Ratio
-        <select id="l-aspect"><option value="4:3">4:3 Original (Circular Radar)</option><option value="16:9">16:9 Widescreen</option></select>
+      <label class="l-field">Aspect ratio
+        <select id="l-aspect" title="Pick 16:9 after turning on widescreen in the game's Display Setup"><option value="4:3">4:3 original</option><option value="16:9">16:9 widescreen</option></select>
       </label>
-      <label class="l-field">Keyboard Layout
-        <select id="l-keys"><option value="modern">GTA Modern (WASD + Mouse)</option><option value="classic">Classic (IJKL / ZXAS)</option></select>
+      <label class="l-field keep">Keyboard layout
+        <select id="l-keys"><option value="modern">Modern (WASD + mouse)</option><option value="classic">Classic (IJKL + ZXAS)</option></select>
       </label>
-      <label class="l-field">Optional Save State (.state)
+      <div class="l-field"><span id="l-state-label">Start from a save state (optional)</span>
         <div class="l-state-row">
-          <button id="l-state-pick" type="button" style="padding:5px 8px">Load .state file…</button>
-          <button id="l-state-clear" type="button" hidden title="Clear selected .state file" style="padding:5px 8px;background:#3a2830">×</button>
+          <button id="l-state-pick" type="button" aria-describedby="l-state-label">Choose .state file…</button>
+          <button id="l-state-clear" type="button" hidden aria-label="Remove the chosen save state" title="Remove the chosen save state">×</button>
         </div>
         <input id="l-state-file" type="file" accept=".state" hidden>
-      </label>
+      </div>
     </div>
     <div class="l-footer">
-      <span id="l-pad-status">Keyboard ready · Connect any USB/Bluetooth gamepad</span>
-      <button id="l-controls-btn" type="button" style="padding:4px 10px;font-size:12px">Controls</button>
+      <span id="l-pad-status">Keyboard ready · gamepads work too</span>
+      <button id="l-controls-btn" type="button">Controls</button>
     </div>
   </div>
 </div>
@@ -2010,12 +2048,12 @@ function webgpuHelp(onCpu) {
   const firefox = navigator.userAgent.includes('Firefox/');
   const linux = navigator.userAgent.includes('Linux') && !navigator.userAgent.includes('Android') && !isChromeOS;
   const scheme = isEdge ? 'edge' : 'chrome';
-  if (firefox) return 'WebGPU is turned off in this Firefox, so the game runs on the slow software renderer. Set dom.webgpu.enabled to true in about:config and reload.';
-  if (isChromeOS && onCpu) return 'Chromebook WebGPU is running on the CPU (SwiftShader). Update ChromeOS and enable chrome://flags/#enable-unsafe-webgpu if available.';
-  if (isChromeOS) return 'WebGPU is disabled on this Chromebook. Update ChromeOS (121+) or enable chrome://flags/#enable-unsafe-webgpu, then restart.';
-  if (linux && onCpu) return 'WebGPU runs on the CPU here, so the game is slow. Turn on ' + scheme + '://flags/#enable-vulkan as well, then restart the browser.';
-  if (linux) return 'WebGPU is turned off in this browser, so the game runs on the slow software renderer. Turn on ' + scheme + '://flags/#enable-unsafe-webgpu and ' + scheme + '://flags/#enable-vulkan, then restart the browser.';
-  if (isEdge) return 'WebGPU is unavailable in this Edge profile. Enable edge://flags/#enable-unsafe-webgpu and hardware acceleration in Edge Settings, then restart.';
+  if (firefox) return 'WebGPU is turned off in this Firefox, so the game runs on the slow software renderer. Set `dom.webgpu.enabled` to true in `about:config` and reload.';
+  if (isChromeOS && onCpu) return 'Chromebook WebGPU is running on the CPU (SwiftShader). Update ChromeOS and enable `chrome://flags/#enable-unsafe-webgpu` if available.';
+  if (isChromeOS) return 'WebGPU is disabled on this Chromebook. Update ChromeOS (121+) or enable `chrome://flags/#enable-unsafe-webgpu`, then restart.';
+  if (linux && onCpu) return 'WebGPU runs on the CPU here, so the game is slow. Turn on `' + scheme + '://flags/#enable-vulkan` as well, then restart the browser.';
+  if (linux) return 'WebGPU is turned off in this browser, so the game runs on the slow software renderer. Turn on `' + scheme + '://flags/#enable-unsafe-webgpu` and `' + scheme + '://flags/#enable-vulkan`, then restart the browser.';
+  if (isEdge) return 'WebGPU is unavailable in this Edge profile. Enable `edge://flags/#enable-unsafe-webgpu` and hardware acceleration in Edge Settings, then restart.';
   return 'This browser has no WebGPU, so the game runs on the slow software renderer. A current Chrome, Edge, or ChromeOS (121+) has everything it needs.';
 }
 
@@ -2105,6 +2143,11 @@ var Module = {
   print: (text) => { keepLog(text); console.log(text); },
   printErr: (text) => { keepLog(text); console.log(text); },
   setStatus: (text) => {
+    const loaded = text && text.match(/\((\d+)\/(\d+)\)/);
+    if (loaded && Number(loaded[2]) > 0) {
+      Module.loadFraction = Math.min(1, Number(loaded[1]) / Number(loaded[2]));
+      if (Module.launcherReady) refreshLauncher();
+    }
     if (!text || Module.gpuInfo) return;
     const progress = text.match(/^Downloading data\.\.\. \((\d+)\/\d+\)/);
     statusEl.textContent = progress ? 'Downloading game data, ' + (Number(progress[1]) / 1048576).toFixed(1) + ' MB unpacked' : text;
@@ -2139,12 +2182,8 @@ var Module = {
       Module.discSize = size;
       Module.gpuInfo = gpu;
       Module.hasLosSantosState = !!hasLsState;
-      document.getElementById('l-gpu-badge').textContent = gpu;
-      if (Module.gpuHelp && !missing.length) {
-        const help = document.getElementById('help');
-        help.textContent = Module.gpuHelp;
-        help.hidden = false;
-      }
+      showGpuBadge(gpu);
+      if (Module.gpuHelp && !missing.length) setHelp(Module.gpuHelp);
       statusEl.textContent = discStatus() + ', ' + gpu;
       refreshLauncher();
       Module.removeRunDependency('disc');
@@ -2189,6 +2228,20 @@ var Module = {
   noInitialRun: true,
 };
 
+function showGpuBadge(info) {
+  const badge = document.getElementById('l-gpu-badge');
+  const direct = /^GPU /.test(info) && !/cannot draw/.test(info);
+  let text = info, kind = 'warn';
+  if (direct && Module.gpuHelp) text = 'WebGPU on the CPU';
+  else if (direct) { text = 'WebGPU · ' + info.slice(4); kind = 'ok'; }
+  else if (/software renderer/.test(info)) { text = 'No WebGPU · software renderer'; kind = 'bad'; }
+  else if (/cop(y|ied)/.test(info)) text = 'WebGPU · frames copied';
+  else if (/failed/.test(info)) { text = 'Graphics check failed'; kind = 'bad'; }
+  badge.textContent = text;
+  badge.title = info;
+  badge.className = 'l-badge ' + kind;
+}
+
 function rebuildArgs() {
   Module.arguments = ['/game/core.elf'].concat(
     params.has('arg') ? ['--arg', params.get('arg')] : [],
@@ -2197,18 +2250,33 @@ function rebuildArgs() {
   );
 }
 
+// fills the help note; strings in backticks are shown as code
+function setHelp(text) {
+  const help = document.getElementById('help');
+  help.replaceChildren(...text.split('`').map((part, i) => {
+    if (!(i % 2)) return document.createTextNode(part);
+    const code = document.createElement('code');
+    code.textContent = part;
+    return code;
+  }));
+  help.hidden = !text;
+}
+
 updateControls();
 if (missing.length) {
-  const help = document.getElementById('help');
+  const panel = document.getElementById('panel');
+  panel.classList.add('blocked');
+  document.getElementById('l-gpu-badge').className = 'l-badge bad';
   if (!window.crossOriginIsolated) {
-    const proto = location.protocol === 'file:' ? 'as a local file (file://)' : 'without COOP/COEP headers (or over non-localhost HTTP)';
-    help.textContent = 'Page was opened ' + proto + ', so SharedArrayBuffer is disabled. Serve with "python scripts/serve.py build/web-gtasa <iso> 8620" and open http://127.0.0.1:8620/ in Chrome or Edge.';
-    document.getElementById('start').textContent = 'Open via http://127.0.0.1:8620/';
+    const how = location.protocol === 'file:' ? 'was opened as a local file' : 'is served without the COOP and COEP headers it needs';
+    setHelp('The game cannot start because this page ' + how + '. Serve the build with `python3 scripts/serve.py build/web-gtasa` and open `http://127.0.0.1:8620/` in Chrome or Edge.');
+    document.getElementById('l-gpu-badge').textContent = 'Not cross-origin isolated';
+    document.getElementById('start').textContent = 'Cannot start from this address';
   } else {
-    help.textContent = 'This browser cannot run the game yet. It lacks ' + missing.join(', ') + '. A current Chrome or Edge has everything it needs.';
-    document.getElementById('start').textContent = 'Unsupported browser';
+    setHelp('This browser cannot run the game: it lacks ' + missing.join(', ') + '. A current Chrome or Edge has everything it needs.');
+    document.getElementById('l-gpu-badge').textContent = 'Browser not supported';
+    document.getElementById('start').textContent = 'Browser not supported';
   }
-  help.hidden = false;
 }
 
 if (guestRoom) {
@@ -2216,6 +2284,10 @@ if (guestRoom) {
   start.disabled = false;
   start.textContent = 'Join room ' + guestRoom;
   statusEl.textContent = 'Invited to room ' + guestRoom;
+  document.getElementById('panel').classList.add('joining');
+  document.getElementById('l-gpu-badge').textContent = 'Player 2';
+  document.getElementById('l-gpu-badge').className = 'l-badge ok';
+  setHelp('You are invited to play along as player 2. The host runs the game and streams it here, so you need no disc.');
 }
 
 const isoDrop = document.getElementById('iso-drop');
@@ -2260,26 +2332,37 @@ async function refreshLauncherSaves() {
   });
   latestBrowserSave = best ? { rec: best, idx: bestIdx } : null;
   if (latestBrowserSave) {
-    lResumeTitle.textContent = 'Continue ' + SLOT_NAMES[bestIdx].replace(' (F5 / F8)', '');
-    lResumeMeta.textContent = new Date(best.savedAt).toLocaleString() + ' · ' + (best.bytes.length / 1048576).toFixed(1) + ' MB' + (best.scale ? ' · Saved at ' + best.scale + '×' : '');
+    lResumeTitle.textContent = 'Continue from ' + (bestIdx ? 'Slot ' + bestIdx : 'your quick save');
+    lResumeMeta.textContent = 'Saved ' + timeAgo(best.savedAt) + (best.scale && best.scale !== scale ? ' · at ' + best.scale + '× resolution' : '');
+    lResumeMeta.title = new Date(best.savedAt).toLocaleString();
     if (best.thumb) {
       lResumeThumb.src = best.thumb;
       lResumeThumb.hidden = false;
     } else {
       lResumeThumb.hidden = true;
     }
-    lResumeCard.hidden = false;
-  } else {
-    lResumeCard.hidden = true;
   }
   refreshLauncher();
+}
+function timeAgo(when) {
+  const seconds = (Date.now() - when) / 1000;
+  if (!(seconds >= 0)) return new Date(when).toLocaleString();
+  if (seconds < 60) return 'just now';
+  const words = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+  if (seconds < 3600) return words.format(-Math.round(seconds / 60), 'minute');
+  if (seconds < 86400) return words.format(-Math.round(seconds / 3600), 'hour');
+  if (seconds < 7 * 86400) return words.format(-Math.round(seconds / 86400), 'day');
+  return 'on ' + new Date(when).toLocaleDateString();
 }
 refreshLauncherSaves();
 
 function updatePadBanner() {
   const pads = [...(navigator.getGamepads ? navigator.getGamepads() : [])].filter(Boolean);
   const el = document.getElementById('l-pad-status');
-  if (el) el.textContent = pads.length ? 'Gamepad connected: ' + pads[0].id.replace(/\s*\(.*$/, '').slice(0, 32) : 'Keyboard ready · Connect any USB/Bluetooth gamepad';
+  if (!el) return;
+  if (pads.length) el.textContent = 'Gamepad connected: ' + (pads[0].id.replace(/\s*\(.*$/, '').trim().slice(0, 40) || 'controller ' + (pads[0].index + 1));
+  else if (document.body.classList.contains('touch')) el.textContent = 'On-screen controls ready · gamepads work too';
+  else el.textContent = 'Keyboard ready · press a button on a gamepad to use it';
 }
 window.addEventListener('gamepadconnected', updatePadBanner);
 window.addEventListener('gamepaddisconnected', updatePadBanner);
@@ -2290,33 +2373,39 @@ const isoProgressFill = document.getElementById('iso-progress-fill');
 const isoBrowse = document.getElementById('iso-browse');
 const isoForget = document.getElementById('iso-forget');
 // the disc picked in the launcher: { name, size, source, how, raw, label, cacheKey } once open, plus `busy` while unpacking
-let localDisc = null, discBusy = null, discError = '';
+let localDisc = null, discBusy = null, discError = '', discWarning = '';
 const sizeText = (bytes) => (bytes >= 1073741824 ? (bytes / 1073741824).toFixed(2) + ' GB' : Math.max(1, Math.round(bytes / 1048576)) + ' MB');
 
 function discStatus() {
   if (Module.discFile) return 'Disc ' + sizeText(Module.discFile.size) + ' from ' + localDisc.source;
-  if (Module.discSize) return 'Disc ' + sizeText(Module.discSize);
-  return 'Pick your GTA:SA disc to play';
+  if (Module.discSize) return 'Disc ' + sizeText(Module.discSize) + ' from the server';
+  return 'Choose your GTA: San Andreas disc to play';
 }
 function describeLocalDisc() {
   const parts = [sizeText(localDisc.size)];
   if (localDisc.label) parts.push(localDisc.label);
-  if (localDisc.how === 'file') parts.push('streaming from your disk');
-  else if (localDisc.how === 'zip-stored') parts.push('read inside ' + localDisc.source + ' without unpacking');
-  else if (localDisc.how === 'unpacked') parts.push('unpacked from ' + localDisc.source + ' into browser storage');
+  if (localDisc.how === 'file') parts.push('read straight from your computer');
+  else if (localDisc.how === 'zip-stored') parts.push('read from inside ' + localDisc.source);
+  else if (localDisc.how === 'unpacked') parts.push('unpacked from ' + localDisc.source + ', kept for next time');
   else parts.push('unpacked from ' + localDisc.source + ' on an earlier visit');
-  if (localDisc.raw) parts.push('raw 2352-byte CD sectors');
+  if (localDisc.raw) parts.push('raw CD image');
   return parts.join(' · ');
+}
+function durationText(seconds) {
+  return seconds >= 90 ? 'about ' + Math.round(seconds / 60) + ' min left' : 'about ' + Math.max(1, Math.round(seconds)) + ' s left';
 }
 
 function refreshLauncher() {
   if (guestRoom || missing.length) return;
   const hasDisc = !discBusy && !!(Module.discFile || Module.discSize > 0);
+  const failed = !!discError && !discBusy && !Module.discFile;
   isoDrop.classList.toggle('ready', hasDisc);
   isoDrop.classList.toggle('busy', !!discBusy);
+  isoDrop.classList.toggle('failed', failed);
   isoMeta.classList.toggle('error', !!discError && !discBusy);
+  isoMeta.classList.toggle('warn', !discError && !discBusy && !!discWarning && !!Module.discFile);
   isoProgress.hidden = !discBusy;
-  isoBrowse.textContent = discBusy ? 'Cancel' : 'Browse…';
+  isoBrowse.textContent = discBusy ? 'Cancel' : hasDisc ? 'Change…' : 'Browse…';
   isoForget.hidden = !!discBusy || !localDisc || !localDisc.cacheKey;
   if (discBusy) {
     const p = discBusy.progress;
@@ -2325,42 +2414,52 @@ function refreshLauncher() {
       const left = p.rate > 0 ? (p.total - p.done) / p.rate : 0;
       isoProgressFill.style.width = (p.done / p.total * 100).toFixed(1) + '%';
       isoProgress.setAttribute('aria-valuenow', String(Math.floor(p.done / p.total * 100)));
-      isoMeta.textContent = Math.floor(p.done / p.total * 100) + '% · ' + sizeText(p.done) + ' of ' + sizeText(p.total) + ' read · ' +
-                            (p.rate / 1048576).toFixed(0) + ' MB/s' + (left > 1 ? ' · about ' + (left > 90 ? Math.round(left / 60) + ' min' : Math.round(left) + ' s') + ' left' : '');
+      isoMeta.textContent = Math.floor(p.done / p.total * 100) + '% · ' + sizeText(p.done) + ' of ' + sizeText(p.total) + ' · ' +
+                            (p.rate / 1048576).toFixed(0) + ' MB/s' + (left > 1 ? ' · ' + durationText(left) : '');
     } else {
       isoProgressFill.style.width = '0';
       isoProgress.removeAttribute('aria-valuenow');
-      isoMeta.textContent = /\.(zip|gz)$/i.test(discBusy.name) ? 'Reading the archive… A compressed disc is unpacked once and kept in browser storage.' : 'Checking the disc image…';
+      isoMeta.textContent = /\.(zip|gz)$/i.test(discBusy.name) ? 'Reading the archive. A compressed disc is unpacked once, then kept in this browser.' : 'Checking the disc image…';
     }
   } else if (Module.discFile) {
-    isoTitle.textContent = 'Local disc: ' + localDisc.name;
-    isoMeta.textContent = describeLocalDisc();
+    isoTitle.textContent = localDisc.name;
+    isoMeta.textContent = discError || discWarning || describeLocalDisc();
   } else if (Module.discSize > 0) {
-    isoTitle.textContent = 'Disc Ready (' + sizeText(Module.discSize) + ')';
-    isoMeta.textContent = 'Serving ' + Module.discUrl + ' · Drop or browse to use a disc of your own instead';
-  } else {
-    isoTitle.textContent = discError ? 'Could not open that disc' : 'Select your GTA: San Andreas PS2 disc';
-    isoMeta.textContent = discError || 'Drop a .iso, .bin, or a .zip / .gz holding one here, or click Browse — read locally, never uploaded';
-  }
-  if (discError && Module.discFile) {
+    isoTitle.textContent = 'Disc found on this server';
+    isoMeta.textContent = sizeText(Module.discSize) + ' · streamed from the server as you play';
+  } else if (failed) {
+    isoTitle.textContent = 'That file can’t be used';
     isoMeta.textContent = discError;
-    isoMeta.classList.add('error');
+  } else if (!Module.discChecked) {
+    isoTitle.textContent = 'Looking for a disc…';
+    isoMeta.textContent = 'One moment';
+  } else {
+    isoTitle.textContent = 'Choose your GTA: San Andreas disc';
+    isoMeta.textContent = 'Drop it here or choose Browse: an .iso, a .bin, or a .zip or .gz of one. It stays on your computer.';
   }
   isoTitle.title = isoTitle.scrollWidth > isoTitle.clientWidth ? isoTitle.textContent : '';
   const canStart = !!Module.runtimeReady && hasDisc;
+  // with a save to continue from, Continue is the main action and starting over is the secondary one
+  const preferResume = canStart && !!latestBrowserSave && !Module.stateBytes && !Module.stateUrl;
+  startBtn.classList.toggle('btn-primary', !preferResume);
+  startBtn.classList.toggle('btn-secondary', preferResume);
   startBtn.disabled = !canStart;
-  if (!Module.runtimeReady) startBtn.textContent = 'Loading engine…';
-  else if (discBusy) startBtn.textContent = 'Unpacking disc…';
-  else if (!hasDisc) startBtn.textContent = 'Select Disc to Play';
-  else if (Module.stateBytes) startBtn.textContent = 'Start with ' + Module.stateFileName;
-  else if (Module.stateUrl) startBtn.textContent = 'Start (' + Module.stateUrl + ')';
-  else startBtn.textContent = 'Play (Boot Disc)';
+  if (!Module.runtimeReady) startBtn.textContent = 'Loading the game' + (Module.loadFraction ? '… ' + Math.floor(Module.loadFraction * 100) + '%' : '…');
+  else if (discBusy) startBtn.textContent = 'Unpacking the disc…';
+  else if (!hasDisc) startBtn.textContent = 'Choose a disc to play';
+  else if (Module.stateBytes) startBtn.textContent = 'Play from ' + Module.stateFileName;
+  else if (Module.stateUrl) startBtn.textContent = 'Play from ' + Module.stateUrl;
+  else if (preferResume) startBtn.textContent = 'Start from the beginning';
+  else startBtn.textContent = 'Play';
 
   const showResume = !Module.stateUrl && !Module.stateBytes && !!Module.hasLosSantosState;
   startStateBtn.hidden = !showResume;
   startStateBtn.disabled = !canStart;
   if (lContinueBtn) lContinueBtn.disabled = !canStart || !latestBrowserSave;
+  lResumeCard.hidden = !latestBrowserSave || !!Module.stateBytes;
   if (lStateClear) lStateClear.hidden = !Module.stateBytes;
+  lStatePick.textContent = Module.stateBytes ? Module.stateFileName : 'Choose .state file…';
+  lStatePick.title = Module.stateBytes ? 'Start from ' + Module.stateFileName + ' instead of the disc’s beginning' : '';
 }
 
 async function useDisc(opened) {
@@ -2369,7 +2468,8 @@ async function useDisc(opened) {
   localDisc = { ...opened, label: label === null ? '' : (label || 'ISO 9660 disc') };
   Module.discFile = opened.disc;
   Module.discSize = opened.disc.size;
-  discError = label === null ? 'This does not look like a PS2 disc image (no ISO 9660 volume found). It may not boot.' : '';
+  discError = '';
+  discWarning = label === null ? sizeText(opened.disc.size) + ' · this does not look like a PS2 disc (no ISO 9660 volume), so it may not boot' : '';
   if (Module.gpuInfo) statusEl.textContent = discStatus() + ', ' + Module.gpuInfo;
 }
 
@@ -2396,7 +2496,7 @@ function selectDisc(file) {
       discBusy = null;
       await useDisc(opened);
       if (opened.how === 'cached') note('Using the copy of ' + opened.name + ' unpacked earlier');
-      else if (opened.how === 'unpacked') note('Unpacked ' + opened.name + ', it is kept for the next visit');
+      else if (opened.how === 'unpacked') note('Unpacked ' + opened.name + ' · kept in this browser for next time');
     } catch (error) {
       clearTimeout(showBusy);
       discBusy = null;
@@ -2417,19 +2517,28 @@ function selectDisc(file) {
 
 // the disc unpacked on an earlier visit, when the server has none; queued so it never races a disc picked meanwhile
 async function restoreUnpackedDisc() {
-  if (await serverDiscProbe) return;
+  const served = await serverDiscProbe;
+  if (served) {
+    Module.discSize = Module.discSize || served;
+    Module.discChecked = true;
+    refreshLauncher();
+    return;
+  }
   const run = async () => {
-    if (Module.discFile || !document.getElementById('overlay')) return;
     try {
-      const opened = await DiscSource.restore();
-      if (opened && !Module.discFile) await useDisc(opened);
+      if (!Module.discFile && document.getElementById('overlay')) {
+        const opened = await DiscSource.restore();
+        if (opened && !Module.discFile) await useDisc(opened);
+      }
     } catch (e) {
       console.warn('[disc] could not read the unpacked copy', e);
     }
+    Module.discChecked = true;
     refreshLauncher();
   };
   discQueue = discQueue.then(run, run);
 }
+Module.launcherReady = true;
 if (!guestRoom && !missing.length) restoreUnpackedDisc();
 window.addEventListener('beforeunload', (e) => {
   if (discBusy && discBusy.progress) e.preventDefault();
@@ -2438,13 +2547,14 @@ window.addEventListener('beforeunload', (e) => {
 isoForget.addEventListener('click', async (e) => {
   e.stopPropagation();
   if (!localDisc || !localDisc.cacheKey || discBusy || Module.running) return;
-  if (!confirm('Delete the unpacked copy of ' + localDisc.name + ' (' + sizeText(localDisc.size) + ') from browser storage? The next visit unpacks ' + localDisc.source + ' again.')) return;
+  if (!confirm('Delete the unpacked copy of ' + localDisc.name + ' (' + sizeText(localDisc.size) + ') from this browser? To play again you will need to choose ' + localDisc.source + ' and wait for it to unpack.')) return;
   localDisc = null;
   Module.discFile = null;
   Module.discSize = await serverDiscProbe;
   discError = '';
+  discWarning = '';
   await DiscSource.clearCache(null);
-  note('Deleted the unpacked disc');
+  note('Deleted the unpacked copy of the disc');
   refreshLauncher();
 });
 isoBrowse.addEventListener('click', (e) => {
@@ -2464,7 +2574,6 @@ function takeStateFile(f) {
   f.arrayBuffer().then((buf) => {
     Module.stateBytes = new Uint8Array(buf);
     Module.stateFileName = f.name;
-    lStatePick.textContent = f.name;
     refreshLauncher();
   });
 }
@@ -2501,7 +2610,6 @@ lStatePick.addEventListener('click', () => lStateInput.click());
 lStateClear.addEventListener('click', () => {
   Module.stateBytes = null;
   Module.stateFileName = '';
-  lStatePick.textContent = 'Load .state file…';
   refreshLauncher();
 });
 lStateInput.addEventListener('change', () => {
