@@ -42,9 +42,9 @@
       <span class="badge" id="env-badge">Checking browser…</span>
     </div>
 
-    <div class="play" id="play" hidden>
-      <span>A build of the player is hosted here. Bring your own disc: an .iso, a .bin, or a .zip of one.</span>
-      <a href="ps2web.html">Open the player</a>
+    <div class="play" id="play">
+      <span id="play-text">The player has its own site. Bring your own disc: an .iso, a .bin, or a .zip of one. It stays on your computer.</span>
+      <a id="play-link" href="https://sagtarecomp-play.awest813.workers.dev/">Open the player</a>
     </div>
 
     <h2>Browser Readiness</h2>
@@ -64,10 +64,16 @@ python scripts/serve.py build/web-gtasa "Grand Theft Auto - San Andreas (USA) (v
   </div>
 </main>
 <script>
-// the worker answers ps2web.html with this page when no build is hosted, so look for the player's own script
+// The player is deployed to its own Worker (scripts/deploy_cloudflare_*.py), because pushes to main redeploy this
+// one from public/. When a player is served next to this page instead, link to that copy. The worker answers
+// ps2web.html with this page when no build is hosted, so look for the player's own script.
 fetch('ps2web.html', { cache: 'no-store' })
   .then((r) => (r.ok ? r.text() : ''))
-  .then((html) => { if (html.includes(['id="disc', 'source"'].join('-'))) document.getElementById('play').hidden = false; })
+  .then((html) => {
+    if (!html.includes(['id="disc', 'source"'].join('-'))) return;
+    document.getElementById('play-link').href = 'ps2web.html';
+    document.getElementById('play-text').textContent = 'A build of the player is hosted here. Bring your own disc: an .iso, a .bin, or a .zip of one. It stays on your computer.';
+  })
   .catch(() => {});
 (async () => {
   const checksEl = document.getElementById('checks');
