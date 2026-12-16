@@ -35,7 +35,8 @@ def check_executable(build_dir, allow_embedded):
     """Refuses a build that carries the game's executable unless asked to deploy it anyway."""
     with open(os.path.join(build_dir, "ps2web.js"), encoding="utf-8", errors="replace") as f:
         js = f.read()
-    preloads = lambda name: re.search(r'"filename"\s*:\s*"' + re.escape(name) + '"', js) is not None
+    # Emscripten writes the package list as JSON or, minified, as {filename:"/game/..."}
+    preloads = lambda name: re.search(r'"?filename"?\s*:\s*"' + re.escape(name) + '"', js) is not None
     if preloads("/game/disc-elf.txt") and not preloads("/game/core.elf"):
         print("The build reads the game's executable from the player's disc, so it carries none of its own.")
         return
