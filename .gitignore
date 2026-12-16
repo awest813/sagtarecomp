@@ -11,6 +11,7 @@
 /build/
 /dist-cf/
 /.wrangler-free.jsonc
+/.wrangler/
 
 *.ppm
 *.wav

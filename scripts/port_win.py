@@ -232,6 +232,7 @@ def main() -> int:
     print("== [6/6] builds")
     build_native()
     print(f"Play natively: {ps2run} {elf} --disc {iso} --window --memcard {game / (args.name + '.ps2')}")
+    print(f"Build the page: python scripts/build_web_win.py {args.name}")
     return 0
 
 

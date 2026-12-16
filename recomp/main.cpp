@@ -262,8 +262,9 @@ int main(int argc, char **argv) {
         for (std::uint32_t pc = program.base; pc < program.end; pc += 4)
             if (program.is_code(pc)) ++histogram[decode(*image.word(pc), pc).op];
         const std::size_t code = code_size(program);
-        std::printf("code %zu instructions (%zu KiB), functions %zu, entries %zu, rejected seeds %zu\n",
-                    code, code * 4 / 1024, program.functions.size(), program.entries.size(), program.rejected.size());
+        std::printf("code %zu instructions (%zu KiB), functions %zu, entries %zu, rejected seeds %zu, pointer tables %zu\n",
+                    code, code * 4 / 1024, program.functions.size(), program.entries.size(), program.rejected.size(),
+                    program.pointer_tables);
         if (stats)
             for (const auto &[op, count] : histogram) std::printf("%10zu %s\n", count, name(op));
 
