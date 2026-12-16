@@ -189,6 +189,37 @@ std::vector<std::uint32_t> computed_branches(const Image &image, const Program &
     return found;
 }
 
+// A constructor list (.ctors) or a similar init table names functions nothing
+// calls directly, and the linker puts those functions at the end of .text, past
+// the last code the walk reaches; a stripped executable has no section names to
+// say where .text ends. Such a table is a run of rising pointers into code whose
+// start the code loads as an address, like GTA: San Andreas's 121 constructors
+// at 0x65bb80, run by a loop that calls each word between two addresses.
+constexpr std::size_t kTableMinimum = 8;
+
+std::vector<std::vector<std::uint32_t>> pointer_tables(const Image &image, const Program &p, const std::set<std::uint32_t> &loaded) {
+    std::vector<std::vector<std::uint32_t>> tables;
+    const auto into_code = [&](std::uint32_t w) { return (w & 3u) == 0 && w >= p.base && w < p.end && image.executable(w); };
+    for (const auto &segment : image.segments()) {
+        std::uint32_t start = 0;
+        std::vector<std::uint32_t> run;
+        const auto close = [&] {
+            if (run.size() >= kTableMinimum && loaded.count(start)) tables.push_back(run);
+            run.clear();
+        };
+        for (std::size_t offset = 0; offset + 4 <= segment.initialized_size; offset += 4) {
+            const std::uint32_t at = segment.address + static_cast<std::uint32_t>(offset);
+            const std::uint32_t w = *image.word(at);
+            if (!into_code(w) || (!run.empty() && w <= run.back())) close();
+            if (!into_code(w)) continue;
+            if (run.empty()) start = at;
+            run.push_back(w);
+        }
+        close();
+    }
+    return tables;
+}
+
 std::vector<std::uint32_t> frame_starts(const Image &image, std::uint32_t begin, std::uint32_t end) {
     std::vector<std::uint32_t> found;
     for (std::uint32_t pc = begin + 8; pc < end; pc += 4) {
@@ -238,6 +269,20 @@ Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entr
     if (image.text().second > image.text().first) {
         text_begin = std::min(text_begin, image.text().first);
         text_end = std::max(text_end, image.text().second);
+    }
+
+    {
+        const std::vector<std::uint32_t> constants = address_constants(image, p);
+        const std::set<std::uint32_t> loaded(constants.begin(), constants.end());
+        for (const std::vector<std::uint32_t> &table : pointer_tables(image, p, loaded)) {
+            const bool all_code = std::all_of(table.begin(), table.end(), [&](std::uint32_t target) {
+                return p.is_code(target) || explorer.tentative(target);
+            });
+            if (!all_code) continue;
+            for (std::uint32_t target : table) explorer.strong(target, true);
+            ++p.pointer_tables;
+        }
+        explorer.drain();
     }
 
     for (int round = 0; round < 8; ++round) {

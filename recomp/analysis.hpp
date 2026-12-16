@@ -18,6 +18,8 @@ struct Program {
     std::set<std::uint32_t> rejected;
     std::set<std::uint32_t> dynamic;
     bool branches_leave{};
+    // function pointer tables accepted whole, such as the constructor list
+    std::size_t pointer_tables{};
 
     bool is_code(std::uint32_t address) const {
         return address >= base && address < end && (address & 3u) == 0 && code[(address - base) >> 2];

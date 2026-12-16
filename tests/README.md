@@ -7,6 +7,7 @@ game data. Build the recompiler and run them from the repository root:
 cmake -S . -B build/tools -DCMAKE_BUILD_TYPE=Release
 cmake --build build/tools --target eerecomp
 python3 tests/analysis_tailcall.py
+python3 tests/analysis_ctor_table.py
 python3 tests/elf_bss.py
 python3 tests/codegen_fallthrough.py
 ```
