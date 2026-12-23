@@ -99,8 +99,33 @@ constexpr std::uint32_t kOverlayMagic = 0x336F574Du;
 constexpr std::uint32_t kOverlayHeader = 0x40u;
 
 Image window_image(const Snr2Module &o) {
-    if (o.code_begin || o.code_end != o.size) return Image::split(o.base, o.bytes, o.code_begin, o.code_end);
+    if (o.code_begin || o.code_end != o.size) return Image::split(o.base, o.bytes, o.code_begin, o.code_end, o.init_begin, o.init_end);
     return Image::raw(o.base, o.bytes, {o.base, o.base + o.size});
+}
+
+// The header names a table of static constructors, which the game calls as soon
+// as the overlay is loaded. They lie behind the data, right before the table,
+// where the size of the code does not reach.
+void read_constructors(Snr2Module &o, std::uint32_t table, std::uint32_t end) {
+    if (table < o.base || end <= table || end - o.base > o.size || (table | end) & 3u) return;
+    table -= o.base;
+    end -= o.base;
+    std::vector<std::uint32_t> seeds;
+    std::uint32_t begin = table;
+    for (std::uint32_t at = table; at < end; at += 4) {
+        std::uint32_t target;
+        std::memcpy(&target, o.bytes.data() + at, 4);
+        if (!target) continue;
+        target -= o.base;
+        if (target & 3u || target < o.code_begin || target >= table) return;
+        seeds.push_back(target);
+        if (target >= o.code_end) begin = std::min(begin, target);
+    }
+    o.seeds = std::move(seeds);
+    if (begin < table) {
+        o.init_begin = begin;
+        o.init_end = table;
+    }
 }
 
 std::vector<Snr2Module> read_overlays(const std::string &dir) {
@@ -128,6 +153,7 @@ std::vector<Snr2Module> read_overlays(const std::string &dir) {
         if (header(0) == kOverlayMagic && header(8) == o.base && header(12) + kOverlayHeader <= o.size) {
             o.code_begin = kOverlayHeader;
             o.code_end = kOverlayHeader + header(12);
+            read_constructors(o, header(24), header(28));
         }
         o.name = stem;
         if (std::any_of(overlays.begin(), overlays.end(), [&](const Snr2Module &m) { return m.base == o.base && m.bytes == o.bytes; })) continue;
@@ -227,7 +253,7 @@ std::vector<TemplateFile> read_templates(const std::string &dir) {
 }
 
 int usage() {
-    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--modules dir] [--overlays dir] [--templates dir] [--probes file] [--out dir] [--stats]\n");
+    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--modules dir] [--overlays dir] [--templates dir] [--probes file] [--unit-bits n] [--out dir] [--stats]\n");
     return 2;
 }
 
@@ -237,6 +263,7 @@ int main(int argc, char **argv) {
     if (argc < 2) return usage();
     std::string elf_path = argv[1], entries_path, out, probes_path, modules_dir, overlays_dir, templates_dir;
     bool stats = false;
+    std::uint32_t unit_bits = CodegenOptions{}.unit_bits;
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--entries" && i + 1 < argc) entries_path = argv[++i];
@@ -246,8 +273,10 @@ int main(int argc, char **argv) {
         else if (arg == "--modules" && i + 1 < argc) modules_dir = argv[++i];
         else if (arg == "--overlays" && i + 1 < argc) overlays_dir = argv[++i];
         else if (arg == "--templates" && i + 1 < argc) templates_dir = argv[++i];
+        else if (arg == "--unit-bits" && i + 1 < argc) unit_bits = static_cast<std::uint32_t>(std::atoi(argv[++i]));
         else return usage();
     }
+    if (unit_bits < 8 || unit_bits > 20) return usage();
 
     try {
         const Image image = Image::load(elf_path);
@@ -300,6 +329,7 @@ int main(int argc, char **argv) {
         std::set<std::string> representatives;
         std::set<std::uint32_t> called_out;
         for (const Snr2Module &o : overlays) {
+            if (!o.seeds.empty()) entries.modules[o.name].insert(entries.modules[o.name].end(), o.seeds.begin(), o.seeds.end());
             if (!window_seeds.count(o.base)) window_seeds[o.base] = window_entries(image, program, o.base, o.size);
             if (const auto it = entries.modules.find(o.name); it != entries.modules.end())
                 for (const std::uint32_t entry : it->second) window_tokens[o.base].insert(entry);
@@ -440,9 +470,21 @@ int main(int argc, char **argv) {
         if (!out.empty()) {
             CodegenOptions options;
             options.output = out;
+            options.unit_bits = unit_bits;
             if (!probes_path.empty())
                 for (std::uint32_t a : read_entries(probes_path).main) options.probes.insert(a);
             generate(translations, options);
+            // For scripts/web_units.py, which translates the game once more for the page
+            const auto whole = [](const std::string &path) {
+                const auto text = std::filesystem::absolute(path).u8string();
+                return std::string(text.begin(), text.end()) + "\n";
+            };
+            std::string record = whole(elf_path);
+            for (const auto &[option, path] : {std::pair<const char *, const std::string &>{"--entries", entries_path}, {"--modules", modules_dir},
+                                               {"--overlays", overlays_dir}, {"--templates", templates_dir}, {"--probes", probes_path}})
+                if (!path.empty()) record += std::string(option) + "\n" + whole(path);
+            if (unit_bits != CodegenOptions{}.unit_bits) record += "--unit-bits\n" + std::to_string(unit_bits) + "\n";
+            std::ofstream(std::filesystem::path(out) / "translate.txt", std::ios::binary) << record;
         }
     } catch (const std::exception &error) {
         std::fprintf(stderr, "eerecomp: %s\n", error.what());

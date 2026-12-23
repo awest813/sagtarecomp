@@ -95,20 +95,37 @@ bool unit_in_place(const ModuleInfo &m, std::uint32_t pc) {
     return true;
 }
 
+// The checks a pc needs never change, and finding them takes a scan of the
+// module's units and three searches: remembered by module and offset.
+struct NearSpan {
+    const ModuleInfo *module = nullptr;
+    std::uint32_t offset = 0, from = 0, to = 0, lo = 0, hi = 0;
+};
+constexpr std::uint32_t kNearSpans = 1024;
+NearSpan g_near_spans[kNearSpans];
+
+const NearSpan &near_span(const ModuleInfo &m, std::uint32_t offset) {
+    NearSpan &s = g_near_spans[((offset >> 2) ^ static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&m) >> 4)) % kNearSpans];
+    if (s.module == &m && s.offset == offset) return s;
+    s.module = &m;
+    s.offset = offset;
+    unit_checks(m, offset, s.from, s.to);
+    const std::uint32_t at = first_check(m, offset);
+    s.lo = std::max(s.from, at > kNearChecks / 2 ? at - kNearChecks / 2 : 0u);
+    s.hi = std::min(s.to, at + kNearChecks);
+    return s;
+}
+
 // The word a call checks turns with each call over the unit, so every code
 // word of it is proven again within its check count calls, and the code words
 // around the pc are proven every time.
 bool near_in_place(const Instance &i, std::uint32_t pc) {
     const ModuleInfo &m = *i.module;
-    std::uint32_t from, to;
-    unit_checks(m, pc - i.base, from, to);
-    if (from == to) return false;
-    const std::uint32_t c = from + g_spot_cursor++ % (to - from);
+    const NearSpan &s = near_span(m, pc - i.base);
+    if (s.from == s.to) return false;
+    const std::uint32_t c = s.from + g_spot_cursor++ % (s.to - s.from);
     if (!check_ok(i.base, m.checks[2 * c], m.checks[2 * c + 1])) return false;
-    const std::uint32_t at = first_check(m, pc - i.base);
-    const std::uint32_t lo = std::max(from, at > kNearChecks / 2 ? at - kNearChecks / 2 : 0u);
-    const std::uint32_t hi = std::min(to, at + kNearChecks);
-    for (std::uint32_t k = lo; k < hi; ++k)
+    for (std::uint32_t k = s.lo; k < s.hi; ++k)
         if (!check_ok(i.base, m.checks[2 * k], m.checks[2 * k + 1])) return false;
     return true;
 }
@@ -492,8 +509,9 @@ void bad_entry(Cpu &c, std::uint32_t unit_base) {
 }
 
 void stop(Cpu &c, std::uint32_t pc, const char *what) {
-    std::fprintf(stderr, "[ee] stopped at 0x%08X: %s\n", pc, what);
-    halt(what);
+    char where[96];
+    std::snprintf(where, sizeof where, "%s instruction at 0x%08X", what, pc);
+    halt(where);
     c.pc = pc | kUnwind;
 }
 

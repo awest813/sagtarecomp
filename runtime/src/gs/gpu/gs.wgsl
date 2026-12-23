@@ -2,7 +2,26 @@ struct Params {
     v: array<vec4<u32>, 16>,
 }
 
+// <vram>
+// Formats of less than a word share words between pixels, so writing them takes
+// atomics, which some graphics chips are slow at. gpu.cpp replaces this part for
+// the pipelines that only read, or write whole words.
 @group(0) @binding(0) var<storage, read_write> vram: array<atomic<u32>>;
+
+fn vram_load(at: u32) -> u32 {
+    return atomicLoad(&vram[at]);
+}
+
+fn vram_store(at: u32, word: u32) {
+    atomicStore(&vram[at], word);
+}
+
+// Writes the given bits of a word
+fn vram_merge(at: u32, bits: u32, word: u32) {
+    atomicAnd(&vram[at], ~bits);
+    atomicOr(&vram[at], word & bits);
+}
+// </vram>
 @group(0) @binding(1) var<storage, read> tables: array<u32>;
 @group(0) @binding(2) var<uniform> params: Params;
 @group(0) @binding(3) var<storage, read> data: array<u32>;
@@ -217,12 +236,12 @@ fn addr(f: Fmt, x: u32, y: u32) -> Loc {
 }
 
 fn load_at(l: Loc, k: u32) -> u32 {
-    return (atomicLoad(&vram[l.word * SCALE * SCALE + k]) >> l.shift) & l.mask;
+    return (vram_load(l.word * SCALE * SCALE + k) >> l.shift) & l.mask;
 }
 
 fn read_sample(psm: u32, bp: u32, bw: u32, x: u32, y: u32, k: u32) -> u32 {
     let l = locate(psm, bp, bw, x, y);
-    return (atomicLoad(&vram[l.word * SCALE * SCALE + k]) >> l.shift) & l.mask;
+    return (vram_load(l.word * SCALE * SCALE + k) >> l.shift) & l.mask;
 }
 
 fn read_pixel(psm: u32, bp: u32, bw: u32, x: u32, y: u32) -> u32 {
@@ -232,11 +251,10 @@ fn read_pixel(psm: u32, bp: u32, bw: u32, x: u32, y: u32) -> u32 {
 fn store(l: Loc, k: u32, value: u32) {
     let w = l.word * SCALE * SCALE + k;
     if (l.mask == 0xFFFFFFFFu) {
-        atomicStore(&vram[w], value);
+        vram_store(w, value);
         return;
     }
-    atomicAnd(&vram[w], ~(l.mask << l.shift));
-    atomicOr(&vram[w], (value & l.mask) << l.shift);
+    vram_merge(w, l.mask << l.shift, (value & l.mask) << l.shift);
 }
 
 fn write_sample(psm: u32, bp: u32, bw: u32, x: u32, y: u32, k: u32, value: u32) {
@@ -487,8 +505,6 @@ struct Setup {
     dimx_lo: u32,
     dimx_hi: u32,
     tf: Fmt,
-    ff: Fmt,
-    zf: Fmt,
 }
 
 const F_IIP: u32 = 1u;
@@ -545,9 +561,85 @@ fn load_setup(at: u32) -> Setup {
     s.dimx_lo = data[at + 25u];
     s.dimx_hi = data[at + 26u];
     s.tf = fmt_of(s.tpsm, s.tbp, s.tbw);
-    s.ff = fmt_of(s.fpsm, s.fbp, s.fbw);
-    s.zf = fmt_of(s.zpsm, s.zbp, s.fbw);
     return s;
+}
+
+// The pixel an invocation of raster draws. All primitives of a batch have the
+// same frame and depth buffer, so the words behind the pixel stay here while
+// they are drawn, and reach the memory once, after the last one.
+var<private> frame_at: Loc;
+var<private> depth_at: Loc;
+var<private> frame_word: u32 = 0u;
+var<private> depth_word: u32 = 0u;
+var<private> frame_known: bool = false;
+var<private> depth_known: bool = false;
+var<private> frame_changed: bool = false;
+var<private> depth_changed: bool = false;
+
+fn open_pixel(s: Setup, x: u32, y: u32) {
+    frame_at = addr(fmt_of(s.fpsm, s.fbp, s.fbw), x, y);
+    if (s.fpsm == PSMCT24) {
+        // Written as whole words that keep their upper byte
+        frame_at.mask = 0xFFFFFFFFu;
+    }
+    depth_at = addr(fmt_of(s.zpsm, s.zbp, s.fbw), x, y);
+}
+
+fn know_frame(k: u32) {
+    if (!frame_known) {
+        frame_word = vram_load(frame_at.word * SCALE * SCALE + k);
+        frame_known = true;
+    }
+}
+
+fn know_depth(k: u32) {
+    if (!depth_known) {
+        depth_word = vram_load(depth_at.word * SCALE * SCALE + k);
+        depth_known = true;
+    }
+}
+
+fn put_frame(k: u32, value: u32) {
+    if (frame_at.mask == 0xFFFFFFFFu) {
+        frame_word = value;
+        frame_known = true;
+    } else {
+        know_frame(k);
+        let bits = frame_at.mask << frame_at.shift;
+        frame_word = (frame_word & ~bits) | ((value << frame_at.shift) & bits);
+    }
+    frame_changed = true;
+}
+
+fn put_depth(k: u32, value: u32) {
+    if (depth_at.mask == 0xFFFFFFFFu) {
+        depth_word = value;
+        depth_known = true;
+    } else {
+        know_depth(k);
+        let bits = depth_at.mask << depth_at.shift;
+        depth_word = (depth_word & ~bits) | ((value << depth_at.shift) & bits);
+    }
+    depth_changed = true;
+}
+
+fn save_pixel(k: u32) {
+    if (frame_changed) {
+        if (frame_at.mask == 0xFFFFFFFFu) {
+            vram_store(frame_at.word * SCALE * SCALE + k, frame_word);
+        } else {
+            vram_merge(frame_at.word * SCALE * SCALE + k, frame_at.mask << frame_at.shift, frame_word);
+        }
+    }
+    if (depth_changed) {
+        if (depth_at.mask == 0xFFFFFFFFu) {
+            vram_store(depth_at.word * SCALE * SCALE + k, depth_word);
+        } else {
+            vram_merge(depth_at.word * SCALE * SCALE + k, depth_at.mask << depth_at.shift, depth_word);
+        }
+    }
+    frame_changed = false;
+    depth_changed = false;
 }
 
 fn has(s: Setup, f: u32) -> bool {
@@ -608,6 +700,12 @@ var<private> snapshot_run: u32 = 1u;
 fn load_texel(l: Loc, k: u32) -> u32 {
     if (l.word >= snapshot_lo && l.word < snapshot_hi && (l.word - snapshot_lo) % snapshot_stride < snapshot_run) {
         return (scratch[(l.word - snapshot_lo) * SCALE * SCALE + k] >> l.shift) & l.mask;
+    }
+    if (frame_changed && l.word == frame_at.word) {
+        return (frame_word >> l.shift) & l.mask;
+    }
+    if (depth_changed && l.word == depth_at.word) {
+        return (depth_word >> l.shift) & l.mask;
     }
     return load_at(l, k);
 }
@@ -681,11 +779,12 @@ fn blend4(c00: u32, c10: u32, c01: u32, c11: u32, fx: f32, fy: f32) -> u32 {
     return out;
 }
 
-fn read_frame(s: Setup, l: Loc, k: u32) -> u32 {
-    let raw = load_at(l, k);
+fn read_frame(s: Setup, k: u32) -> u32 {
+    know_frame(k);
+    let raw = (frame_word >> frame_at.shift) & frame_at.mask;
     switch s.fpsm {
         case 0x01u {
-            return raw | 0x80000000u;
+            return (raw & 0xFFFFFFu) | 0x80000000u;
         }
         case 0x02u, 0x0Au {
             var a = 0u;
@@ -708,29 +807,29 @@ fn pack16(v: u32) -> u32 {
     return ((v >> 3u) & 0x1Fu) | (((v >> 11u) & 0x1Fu) << 5u) | (((v >> 19u) & 0x1Fu) << 10u) | a;
 }
 
-fn write_frame(s: Setup, l: Loc, k: u32, c: u32, mask: u32) {
+fn write_frame(s: Setup, k: u32, c: u32, mask: u32) {
     switch s.fpsm {
         case 0x02u, 0x0Au {
-            let old = load_at(l, k);
+            know_frame(k);
+            let old = (frame_word >> frame_at.shift) & frame_at.mask;
             var m16 = pack16(mask);
             if ((mask & 0x80000000u) != 0u) {
                 m16 = m16 | 0x8000u;
             }
-            store(l, k, (pack16(c) & ~m16) | (old & m16));
+            put_frame(k, (pack16(c) & ~m16) | (old & m16));
         }
         case 0x01u {
-            let l32 = Loc(l.word, 0u, 0xFFFFFFFFu);
-            let old = load_at(l32, k);
+            know_frame(k);
             let m = mask | 0xFF000000u;
-            store(l32, k, (c & ~m) | (old & m));
+            put_frame(k, (c & ~m) | (frame_word & m));
         }
         default {
             var v = c;
             if (mask != 0u) {
-                let old = load_at(l, k);
-                v = (c & ~mask) | (old & mask);
+                know_frame(k);
+                v = (c & ~mask) | (((frame_word >> frame_at.shift) & frame_at.mask) & mask);
             }
-            store(l, k, v);
+            put_frame(k, v);
         }
     }
 }
@@ -761,13 +860,11 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
     let ux = u32(x);
     let uy = u32(y);
     let z = min(at.z, s.zmax);
-    let fl = addr(s.ff, ux, uy);
-    var zl = Loc(0u, 0u, 0u);
 
     var dst = 0u;
     var have_dst = false;
     if (has(s, F_DATE)) {
-        dst = read_frame(s, fl, k);
+        dst = read_frame(s, k);
         have_dst = true;
         if (((dst & 0x80000000u) != 0u) != has(s, F_DATM)) {
             return;
@@ -780,9 +877,9 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         if (ztst == 0u) {
             return;
         }
-        zl = addr(s.zf, ux, uy);
         if (ztst != 1u) {
-            let old = load_at(zl, k) & s.zmax;
+            know_depth(k);
+            let old = (depth_word >> depth_at.shift) & depth_at.mask & s.zmax;
             if ((ztst == 2u && z < old) || (ztst == 3u && z <= old)) {
                 return;
             }
@@ -913,7 +1010,7 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         let colclamp = has(s, F_COLCLAMP);
         if (has(s, F_ABE) && (!has(s, F_PABE) || (a & 0x80) != 0)) {
             if (!have_dst) {
-                dst = read_frame(s, fl, k);
+                dst = read_frame(s, k);
             }
             let cd = vec3<i32>(i32(dst & 0xFFu), i32((dst >> 8u) & 0xFFu), i32((dst >> 16u) & 0xFFu));
             let cs = vec3<i32>(r, g, b);
@@ -989,10 +1086,10 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         if (!write_alpha) {
             mask = mask | 0xFF000000u;
         }
-        write_frame(s, fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask);
+        write_frame(s, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask);
     }
     if (write_z && zte) {
-        store(zl, k, z);
+        put_depth(k, z);
     }
 }
 
@@ -1025,28 +1122,43 @@ fn edge_in(w: f32, inclusive: u32) -> bool {
     return w > 0.0 || (w == 0.0 && inclusive != 0u);
 }
 
+var<private> weight1: f32 = 0.0;
+var<private> weight2: f32 = 0.0;
+
+// Whether a triangle covers the pixel, and if so the weights of its last two vertices
+fn covers(p: u32, px: f32, py: f32) -> bool {
+    let x0 = fat(p + 4u);
+    let y0 = fat(p + 5u);
+    let x1 = fat(p + 6u);
+    let y1 = fat(p + 7u);
+    let x2 = fat(p + 8u);
+    let y2 = fat(p + 9u);
+    let inv = fat(p + 10u);
+    let w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) * inv;
+    let w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) * inv;
+    let c2 = ((x0 - px) * (y1 - py) - (x1 - px) * (y0 - py)) * inv;
+    let inclusive = data[p + 27u];
+    if (!edge_in(w0, inclusive & 1u) || !edge_in(w1, inclusive & 2u) || !edge_in(c2, inclusive & 4u)) {
+        return false;
+    }
+    weight1 = w1;
+    weight2 = 1.0 - w0 - w1;
+    return true;
+}
+
 fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
     let kind = data[p + 1u];
     var at: Attr;
     switch kind {
         case 0u {
-            let x0 = fat(p + 4u);
-            let y0 = fat(p + 5u);
-            let x1 = fat(p + 6u);
-            let y1 = fat(p + 7u);
-            let x2 = fat(p + 8u);
-            let y2 = fat(p + 9u);
-            let inv = fat(p + 10u);
-            let w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) * inv;
-            let w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) * inv;
-            let c2 = ((x0 - px) * (y1 - py) - (x1 - px) * (y0 - py)) * inv;
-            let inclusive = data[p + 27u];
-            if (!edge_in(w0, inclusive & 1u) || !edge_in(w1, inclusive & 2u) || !edge_in(c2, inclusive & 4u)) {
-                return;
-            }
-            let w2 = 1.0 - w0 - w1;
-            let c = vertex_attr(p, 0u) * w0 + vertex_attr(p, 1u) * w1 + vertex_attr(p, 2u) * w2;
-            let t = vertex_tex(p, 0u) * w0 + vertex_tex(p, 1u) * w1 + vertex_tex(p, 2u) * w2;
+            let w1 = weight1;
+            let w2 = weight2;
+            // Offsets from the first vertex: three weights that do not add up to exactly 1 would turn
+            // the 128 all vertices share into 127.99, which the cut to an integer makes 127.
+            let c0 = vertex_attr(p, 0u);
+            let t0 = vertex_tex(p, 0u);
+            let c = c0 + (vertex_attr(p, 1u) - c0) * w1 + (vertex_attr(p, 2u) - c0) * w2;
+            let t = t0 + (vertex_tex(p, 1u) - t0) * w1 + (vertex_tex(p, 2u) - t0) * w2;
             at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, z_at(p, fat(p + 25u) * w1 + fat(p + 26u) * w2));
         }
         case 1u {
@@ -1130,8 +1242,10 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             if (steps != 0) {
                 t = f32(hit) / f32(steps);
             }
-            let c = vertex_attr(p, 0u) * (1.0 - t) + vertex_attr(p, 1u) * t;
-            let tex = vertex_tex(p, 0u) * (1.0 - t) + vertex_tex(p, 1u) * t;
+            let c0 = vertex_attr(p, 0u);
+            let t0 = vertex_tex(p, 0u);
+            let c = c0 + (vertex_attr(p, 1u) - c0) * t;
+            let tex = t0 + (vertex_tex(p, 1u) - t0) * t;
             at = Attr(c.x, c.y, c.z, c.w, tex.x, tex.y, tex.z, tex.w, z_at(p, fat(p + 25u) * t));
         }
         default {
@@ -1166,7 +1280,7 @@ fn snapshot(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let run = prm(3u) * SCALE * SCALE;
     let at = (i / run) * prm(2u) * SCALE * SCALE + i % run;
-    scratch[at] = atomicLoad(&vram[prm(0u) * SCALE * SCALE + at]);
+    scratch[at] = vram_load(prm(0u) * SCALE * SCALE + at);
 }
 
 @compute @workgroup_size(64)
@@ -1175,7 +1289,7 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= 1048576u) {
         return;
     }
-    scratch[i] = atomicLoad(&vram[i * SCALE * SCALE]);
+    scratch[i] = vram_load(i * SCALE * SCALE);
 }
 
 @compute @workgroup_size(16, 16)
@@ -1207,16 +1321,29 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     for (var i = 0u; i < count; i = i + 1u) {
         let h = first + i;
         let p = prims + ((data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu) * PRIM_WORDS;
-        let si = data[p];
-        if (si != last_setup) {
-            s = load_setup(setups + si * SETUP_WORDS);
-            last_setup = si;
-        }
         let lo = data[p + 2u];
         let hi = data[p + 3u];
         if (x < i32(lo & 0xFFFFu) || y < i32(lo >> 16u) || x > i32(hi & 0xFFFFu) || y > i32(hi >> 16u)) {
             continue;
         }
+        if (data[p + 1u] == 0u && !covers(p, px, py)) {
+            continue;
+        }
+        let si = data[p];
+        if (si != last_setup) {
+            s = load_setup(setups + si * SETUP_WORDS);
+            if (last_setup == 0xFFFFFFFFu) {
+                open_pixel(s, u32(x), u32(y));
+            }
+            last_setup = si;
+        }
         shade_at(p, s, x, y, k, px, py);
+        if (frame_at.word == depth_at.word) {
+            // One word is both: what one side wrote, the other reads
+            save_pixel(k);
+            frame_known = false;
+            depth_known = false;
+        }
     }
+    save_pixel(k);
 }

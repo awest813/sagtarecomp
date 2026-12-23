@@ -17,9 +17,10 @@ mkdir -p "$out"
 mapfile -t elf_args < <(python3 -I "$here/scripts/web_elf.py" "$here/games/$game" "$out" "${embed[@]}")
 [ ${#elf_args[@]} -eq 2 ] || exit 1
 printf '%s\n' "$boot" > "$out/boot.txt"
+units=$(python3 -I "$here/scripts/web_units.py" "$here/generated/$game")
 source "$emsdk/emsdk_env.sh" > /dev/null 2>&1
 emcmake cmake -S "$here" -B "$out" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DPS2_GENERATED="$here/generated/$game" "${elf_args[@]}" -DPS2_WEB_BOOT_FILE="$out/boot.txt" \
+    -DPS2_GENERATED="$units" "${elf_args[@]}" -DPS2_WEB_BOOT_FILE="$out/boot.txt" \
     -DPS2_WEB_PATCHES="$([ -f "$here/games/$game/patches.txt" ] && echo "$here/games/$game/patches.txt")"
 ninja -C "$out" ps2web
 gzip -kf9 "$out/ps2web.wasm" "$out/ps2web.data" "$out/ps2web.js"

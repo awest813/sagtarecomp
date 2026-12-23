@@ -135,6 +135,10 @@ std::uint32_t bits_at(std::size_t bit, unsigned n) {
     if (!n) return 0;
     std::uint64_t v = 0;
     const std::size_t byte = bit >> 3;
+    if (byte + 8 <= g_in.size()) {
+        std::memcpy(&v, g_in.data() + byte, 8);
+        return static_cast<std::uint32_t>((__builtin_bswap64(v) << (bit & 7u)) >> (64 - n));
+    }
     for (std::size_t i = 0; i < 8; ++i) v = (v << 8) | (byte + i < g_in.size() ? g_in[byte + i] : 0u);
     return static_cast<std::uint32_t>((v << (bit & 7u)) >> (64 - n));
 }
@@ -232,19 +236,26 @@ bool read_coefficient(const DctLookup &l, int &run, int &level) {
 
 void idct(const int *in, std::int16_t *out) {
     const auto &c = tables().cosines;
-    double rows[8][8];
+    // Most coefficients of a block are 0. The terms left are added in the same
+    // order as a plain sum over all eight, so the result is the same to the bit.
+    double rows[8][8] = {};
+    bool used[8] = {};
     for (int v = 0; v < 8; ++v)
-        for (int x = 0; x < 8; ++x) {
-            double s = 0;
-            for (int u = 0; u < 8; ++u) s += c[x][u] * in[v * 8 + u];
-            rows[v][x] = s;
+        for (int u = 0; u < 8; ++u) {
+            if (!in[v * 8 + u]) continue;
+            used[v] = true;
+            const double k = in[v * 8 + u];
+            for (int x = 0; x < 8; ++x) rows[v][x] += c[x][u] * k;
         }
-    for (int y = 0; y < 8; ++y)
-        for (int x = 0; x < 8; ++x) {
-            double s = 0;
-            for (int v = 0; v < 8; ++v) s += c[y][v] * rows[v][x];
-            out[y * 8 + x] = static_cast<std::int16_t>(std::clamp(static_cast<int>(std::floor(s + 0.5)), -256, 255));
+    for (int y = 0; y < 8; ++y) {
+        double s[8] = {};
+        for (int v = 0; v < 8; ++v) {
+            if (!used[v]) continue;
+            const double k = c[y][v];
+            for (int x = 0; x < 8; ++x) s[x] += k * rows[v][x];
         }
+        for (int x = 0; x < 8; ++x) out[y * 8 + x] = static_cast<std::int16_t>(std::clamp(static_cast<int>(std::floor(s[x] + 0.5)), -256, 255));
+    }
 }
 
 void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc) {
@@ -316,29 +327,37 @@ void decode_macroblock(std::int16_t *raw, bool intra, bool field, bool dc_reset,
 }
 
 void convert(const std::uint8_t *raw, bool rgb16) {
-    std::uint8_t pixels[1024];
-    std::size_t size = 0;
-    for (int y = 0; y < 16; ++y)
+    // Whole rows without branches, which the compiler turns into vector code
+    const int th0 = g_th0, th1 = g_th1;
+    std::uint32_t pixels[256];
+    for (int y = 0; y < 16; ++y) {
+        int lum[16], cb[16], cr[16];
+        for (int x = 0; x < 16; ++x) lum[x] = 149 * std::max(0, raw[y * 16 + x] - 16);
         for (int x = 0; x < 16; ++x) {
-            const int lum = 149 * std::max(0, raw[y * 16 + x] - 16);
-            const int cb = raw[256 + (y / 2) * 8 + x / 2] - 128, cr = raw[320 + (y / 2) * 8 + x / 2] - 128;
-            const int r = std::clamp((lum + 204 * cr + 64) >> 7, 0, 255);
-            const int g = std::clamp((lum - 50 * cb - 104 * cr + 64) >> 7, 0, 255);
-            const int b = std::clamp((lum + 258 * cb + 64) >> 7, 0, 255);
-            int a = 0x80;
-            if (r < g_th0 && g < g_th0 && b < g_th0) a = 0;
-            else if (r < g_th1 && g < g_th1 && b < g_th1) a = 0x40;
-            if (rgb16) {
-                const std::uint16_t p = static_cast<std::uint16_t>((r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10) | (a & 0x80 ? 0x8000 : 0));
-                std::memcpy(pixels + size, &p, 2);
-                size += 2;
-            } else {
-                const std::uint8_t p[4] = {static_cast<std::uint8_t>(r), static_cast<std::uint8_t>(g), static_cast<std::uint8_t>(b), static_cast<std::uint8_t>(a)};
-                std::memcpy(pixels + size, p, 4);
-                size += 4;
-            }
+            cb[x] = raw[256 + (y / 2) * 8 + x / 2] - 128;
+            cr[x] = raw[320 + (y / 2) * 8 + x / 2] - 128;
         }
-    g_out.insert(g_out.end(), pixels, pixels + size);
+        for (int x = 0; x < 16; ++x) {
+            const int r = std::clamp((lum[x] + 204 * cr[x] + 64) >> 7, 0, 255);
+            const int g = std::clamp((lum[x] - 50 * cb[x] - 104 * cr[x] + 64) >> 7, 0, 255);
+            const int b = std::clamp((lum[x] + 258 * cb[x] + 64) >> 7, 0, 255);
+            const int most = std::max(r, std::max(g, b));
+            const int a = most < th0 ? 0 : most < th1 ? 0x40 : 0x80;
+            pixels[y * 16 + x] = static_cast<std::uint32_t>(r | (g << 8) | (b << 16)) | (static_cast<std::uint32_t>(a) << 24);
+        }
+    }
+    if (!rgb16) {
+        const auto *bytes = reinterpret_cast<const std::uint8_t *>(pixels);
+        g_out.insert(g_out.end(), bytes, bytes + sizeof pixels);
+        return;
+    }
+    std::uint16_t packed[256];
+    for (int i = 0; i < 256; ++i) {
+        const std::uint32_t p = pixels[i];
+        packed[i] = static_cast<std::uint16_t>(((p >> 3) & 0x1Fu) | ((p >> 6) & 0x3E0u) | ((p >> 9) & 0x7C00u) | ((p >> 16) & 0x8000u));
+    }
+    const auto *bytes = reinterpret_cast<const std::uint8_t *>(packed);
+    g_out.insert(g_out.end(), bytes, bytes + sizeof packed);
 }
 
 void emit_raw16(const std::int16_t *raw) {

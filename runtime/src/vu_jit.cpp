@@ -199,7 +199,7 @@ enum : std::uint8_t {
 
 enum : std::uint32_t {
     kVSplat = 0x11, kVExtract = 0x1B, kI32x4Eq = 0x37, kI32x4LtS = 0x39, kI32x4GtS = 0x3B, kI32x4LeS = 0x3D, kI32x4GeS = 0x3F, kF32x4Lt = 0x43,
-    kF32x4Ge = 0x46, kVAnd = 0x4E, kVAndnot = 0x4F, kVOr = 0x50, kVBitselect = 0x52, kI32x4Neg = 0xA1, kI32x4Add = 0xAE, kI32x4MinS = 0xB6,
+    kF32x4Ge = 0x46, kVAnd = 0x4E, kVAndnot = 0x4F, kVOr = 0x50, kVXor = 0x51, kVBitselect = 0x52, kI32x4Neg = 0xA1, kI32x4ShrS = 0xAC, kI32x4ShrU = 0xAD, kI32x4Add = 0xAE, kI32x4MinS = 0xB6,
     kF32x4Add = 0xE4, kF32x4Sub = 0xE5, kF32x4Mul = 0xE6, kI32x4TruncF32x4S = 0xF8, kF32x4ConvertI32x4S = 0xFA,
 };
 
@@ -544,6 +544,17 @@ private:
         c_.vsplatc(0);
         c_.simd(kI32x4LtS);
         c_.simd(kVBitselect);
+    }
+
+    // fp::order of every lane, for MAX and MINI
+    void vorder_of(std::uint32_t local) {
+        c_.get(local);
+        c_.get(local);
+        c_.i32c(31);
+        c_.simd(kI32x4ShrS);
+        c_.i32c(1);
+        c_.simd(kI32x4ShrU);
+        c_.simd(kVXor);
     }
 
     void raw_vec(unsigned reg) {
@@ -1163,8 +1174,8 @@ void Translator::upper_pre(const Up &u, bool flags_live) {
     c_.set(kV3);
     c_.get(kV2);
     c_.get(kV3);
-    vkey_of(kV2);
-    vkey_of(kV3);
+    vorder_of(kV2);
+    vorder_of(kV3);
     c_.simd(u.kind == Max ? kI32x4GeS : kI32x4LeS);
     c_.simd(kVBitselect);
     c_.set(kUv);

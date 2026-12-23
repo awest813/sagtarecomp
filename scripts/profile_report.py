@@ -1,17 +1,29 @@
 import bisect
 import collections
 import re
+import struct
 import subprocess
 import sys
 
 
+def image_base(binary):
+    """The address a Windows program is linked at, which nm counts from and the profile does not."""
+    with open(binary, 'rb') as f:
+        head = f.read(4096)
+    if head[:2] != b'MZ':
+        return 0
+    optional = struct.unpack_from('<I', head, 0x3C)[0] + 24
+    return struct.unpack_from('<Q', head, optional + 24)[0]
+
+
 def symbols(binary):
     out = subprocess.run(['nm', '-C', binary], capture_output=True, text=True, check=True).stdout
+    base = image_base(binary)
     table = []
     for line in out.splitlines():
         parts = line.split(' ', 2)
         if len(parts) == 3 and parts[0] and parts[1] in 'tTwW':
-            table.append((int(parts[0], 16), parts[2]))
+            table.append((int(parts[0], 16) - base, parts[2]))
     table.sort()
     return [a for a, _ in table], [n for _, n in table]
 
@@ -22,7 +34,7 @@ def group(name):
         return 'game code: module ' + module.group(1)
     if name.startswith('gen::'):
         return 'game code: main program'
-    if name.startswith('ps2::vu') or 'vu1_' in name:
+    if name.startswith('ps2::vu') or 'vu1_' in name or 'vu0_' in name:
         return 'runtime: VU'
     if name.startswith('ps2::gs') or name.startswith('ps2::gif'):
         return 'runtime: GS'

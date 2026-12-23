@@ -2,8 +2,10 @@
 
 #include "cpu.hpp"
 #include "fpu.hpp"
+#include "vu_exact.hpp"
 
 #include <cstdint>
+#include <cstring>
 
 namespace ps2::vu {
 
@@ -17,72 +19,58 @@ inline void apply(Vu0Regs &v, unsigned dest, unsigned fd, F f) {
     if (fd) v.vf[fd] = r;
 }
 
-inline void macro_flags(Vu0Regs &v, const Reg128 &r, unsigned dest) {
-    std::uint32_t mac = 0;
-    for (int i = 0; i < 4; ++i) {
-        if (!lane(dest, i)) continue;
-        const std::uint32_t bit = 3u - static_cast<std::uint32_t>(i);
-        const std::uint32_t x = r.w[i];
-        if (!(x & 0x7F800000u)) mac |= 1u << bit;
-        if (x & 0x80000000u) mac |= 1u << (bit + 4);
-        if ((x & 0x7FFFFFFFu) == 0x7FFFFFFFu) mac |= 1u << (bit + 12);
-    }
+inline fp4::v4u load(const Reg128 &r) {
+    fp4::v4u x;
+    std::memcpy(&x, &r, 16);
+    return x;
+}
+inline fp4::v4u splat(std::uint32_t x) { return fp4::v4u{x, x, x, x}; }
+
+inline void macro_flags(Vu0Regs &v, fp4::v4u r, unsigned dest) {
+    const std::uint32_t mac = fp4::mac_flags(r, dest);
     v.mac = mac;
-    std::uint32_t status = v.status & 0xFF0u;
-    if (mac & 0x000Fu) status |= 0x1u;
-    if (mac & 0x00F0u) status |= 0x2u;
-    if (mac & 0xF000u) status |= 0x8u;
-    status |= (status & 0xFu) << 6;
-    v.status = (status & ~0x30u) | (v.status & 0x30u);
+    v.status = fp4::status_flags(v.status, mac);
 }
 
-template <typename F>
-inline void arith(Vu0Regs &v, unsigned dest, unsigned fd, F f) {
-    Reg128 r = v.vf[fd];
-    for (int i = 0; i < 4; ++i)
-        if (lane(dest, i)) r.w[i] = f(i);
+// Writes the lanes of dest and sets the flags for them
+inline void arith(Vu0Regs &v, unsigned dest, Reg128 &to, bool keep, fp4::v4u value) {
+    const fp4::v4u mask = {lane(dest, 0) ? ~0u : 0u, lane(dest, 1) ? ~0u : 0u, lane(dest, 2) ? ~0u : 0u, lane(dest, 3) ? ~0u : 0u};
+    const fp4::v4u r = (value & mask) | (load(to) & ~mask);
     macro_flags(v, r, dest);
-    if (fd) v.vf[fd] = r;
+    if (keep) std::memcpy(&to, &r, 16);
 }
-
-template <typename F>
-inline void arith_acc(Vu0Regs &v, unsigned dest, F f) {
-    Reg128 r = v.acc;
-    for (int i = 0; i < 4; ++i)
-        if (lane(dest, i)) r.w[i] = f(i);
-    macro_flags(v, r, dest);
-    v.acc = r;
-}
+inline void arith(Vu0Regs &v, unsigned dest, unsigned fd, fp4::v4u value) { arith(v, dest, v.vf[fd], fd != 0, value); }
+inline void arith_acc(Vu0Regs &v, unsigned dest, fp4::v4u value) { arith(v, dest, v.acc, true, value); }
 
 inline void add(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
-    arith(v, dest, fd, [&](int i) { return fp::add(v.vf[fs].w[i], v.vf[ft].w[i]); });
+    arith(v, dest, fd, fp4::add(load(v.vf[fs]), load(v.vf[ft])));
 }
 inline void addbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) {
-    arith(v, dest, fd, [&](int i) { return fp::add(v.vf[fs].w[i], t); });
+    arith(v, dest, fd, fp4::add(load(v.vf[fs]), splat(t)));
 }
 inline void sub(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
-    arith(v, dest, fd, [&](int i) { return fp::sub(v.vf[fs].w[i], v.vf[ft].w[i]); });
+    arith(v, dest, fd, fp4::sub(load(v.vf[fs]), load(v.vf[ft])));
 }
 inline void subbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) {
-    arith(v, dest, fd, [&](int i) { return fp::sub(v.vf[fs].w[i], t); });
+    arith(v, dest, fd, fp4::sub(load(v.vf[fs]), splat(t)));
 }
 inline void mul(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
-    arith(v, dest, fd, [&](int i) { return fp::mul(v.vf[fs].w[i], v.vf[ft].w[i]); });
+    arith(v, dest, fd, fp4::mul(load(v.vf[fs]), load(v.vf[ft])));
 }
 inline void mulbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) {
-    arith(v, dest, fd, [&](int i) { return fp::mul(v.vf[fs].w[i], t); });
+    arith(v, dest, fd, fp4::mul(load(v.vf[fs]), splat(t)));
 }
 inline void madd(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
-    arith(v, dest, fd, [&](int i) { return fp::add(v.acc.w[i], fp::mul(v.vf[fs].w[i], v.vf[ft].w[i])); });
+    arith(v, dest, fd, fp4::add(load(v.acc), fp4::mul(load(v.vf[fs]), load(v.vf[ft]))));
 }
 inline void maddbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) {
-    arith(v, dest, fd, [&](int i) { return fp::add(v.acc.w[i], fp::mul(v.vf[fs].w[i], t)); });
+    arith(v, dest, fd, fp4::add(load(v.acc), fp4::mul(load(v.vf[fs]), splat(t))));
 }
 inline void msub(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
-    arith(v, dest, fd, [&](int i) { return fp::sub(v.acc.w[i], fp::mul(v.vf[fs].w[i], v.vf[ft].w[i])); });
+    arith(v, dest, fd, fp4::sub(load(v.acc), fp4::mul(load(v.vf[fs]), load(v.vf[ft]))));
 }
 inline void msubbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) {
-    arith(v, dest, fd, [&](int i) { return fp::sub(v.acc.w[i], fp::mul(v.vf[fs].w[i], t)); });
+    arith(v, dest, fd, fp4::sub(load(v.acc), fp4::mul(load(v.vf[fs]), splat(t))));
 }
 inline void max(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
     apply(v, dest, fd, [&](int i) { return fp::max(v.vf[fs].w[i], v.vf[ft].w[i]); });
@@ -98,53 +86,43 @@ inline void minibc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uin
 }
 
 inline void adda(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) {
-    arith_acc(v, dest, [&](int i) { return fp::add(v.vf[fs].w[i], v.vf[ft].w[i]); });
+    arith_acc(v, dest, fp4::add(load(v.vf[fs]), load(v.vf[ft])));
 }
 inline void addabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) {
-    arith_acc(v, dest, [&](int i) { return fp::add(v.vf[fs].w[i], t); });
+    arith_acc(v, dest, fp4::add(load(v.vf[fs]), splat(t)));
 }
 inline void suba(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) {
-    arith_acc(v, dest, [&](int i) { return fp::sub(v.vf[fs].w[i], v.vf[ft].w[i]); });
+    arith_acc(v, dest, fp4::sub(load(v.vf[fs]), load(v.vf[ft])));
 }
 inline void subabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) {
-    arith_acc(v, dest, [&](int i) { return fp::sub(v.vf[fs].w[i], t); });
+    arith_acc(v, dest, fp4::sub(load(v.vf[fs]), splat(t)));
 }
 inline void mula(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) {
-    arith_acc(v, dest, [&](int i) { return fp::mul(v.vf[fs].w[i], v.vf[ft].w[i]); });
+    arith_acc(v, dest, fp4::mul(load(v.vf[fs]), load(v.vf[ft])));
 }
 inline void mulabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) {
-    arith_acc(v, dest, [&](int i) { return fp::mul(v.vf[fs].w[i], t); });
+    arith_acc(v, dest, fp4::mul(load(v.vf[fs]), splat(t)));
 }
 inline void madda(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) {
-    arith_acc(v, dest, [&](int i) { return fp::add(v.acc.w[i], fp::mul(v.vf[fs].w[i], v.vf[ft].w[i])); });
+    arith_acc(v, dest, fp4::add(load(v.acc), fp4::mul(load(v.vf[fs]), load(v.vf[ft]))));
 }
 inline void maddabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) {
-    arith_acc(v, dest, [&](int i) { return fp::add(v.acc.w[i], fp::mul(v.vf[fs].w[i], t)); });
+    arith_acc(v, dest, fp4::add(load(v.acc), fp4::mul(load(v.vf[fs]), splat(t))));
 }
 inline void msuba(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) {
-    arith_acc(v, dest, [&](int i) { return fp::sub(v.acc.w[i], fp::mul(v.vf[fs].w[i], v.vf[ft].w[i])); });
+    arith_acc(v, dest, fp4::sub(load(v.acc), fp4::mul(load(v.vf[fs]), load(v.vf[ft]))));
 }
 inline void msubabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) {
-    arith_acc(v, dest, [&](int i) { return fp::sub(v.acc.w[i], fp::mul(v.vf[fs].w[i], t)); });
+    arith_acc(v, dest, fp4::sub(load(v.acc), fp4::mul(load(v.vf[fs]), splat(t))));
 }
 
-inline void opmula(Vu0Regs &v, unsigned fs, unsigned ft) {
-    const Reg128 s = v.vf[fs], t = v.vf[ft];
-    v.acc.w[0] = fp::mul(s.w[1], t.w[2]);
-    v.acc.w[1] = fp::mul(s.w[2], t.w[0]);
-    v.acc.w[2] = fp::mul(s.w[0], t.w[1]);
-    macro_flags(v, v.acc, 14u);
+// y z x of the first times z x y of the second
+inline fp4::v4u cross(Vu0Regs &v, unsigned fs, unsigned ft) {
+    const fp4::v4u s = load(v.vf[fs]), t = load(v.vf[ft]);
+    return fp4::mul(__builtin_shufflevector(s, s, 1, 2, 0, 3), __builtin_shufflevector(t, t, 2, 0, 1, 3));
 }
-
-inline void opmsub(Vu0Regs &v, unsigned fd, unsigned fs, unsigned ft) {
-    const Reg128 s = v.vf[fs], t = v.vf[ft];
-    Reg128 r = v.vf[fd];
-    r.w[0] = fp::sub(v.acc.w[0], fp::mul(s.w[1], t.w[2]));
-    r.w[1] = fp::sub(v.acc.w[1], fp::mul(s.w[2], t.w[0]));
-    r.w[2] = fp::sub(v.acc.w[2], fp::mul(s.w[0], t.w[1]));
-    macro_flags(v, r, 14u);
-    if (fd) v.vf[fd] = r;
-}
+inline void opmula(Vu0Regs &v, unsigned fs, unsigned ft) { arith_acc(v, 14u, cross(v, fs, ft)); }
+inline void opmsub(Vu0Regs &v, unsigned fd, unsigned fs, unsigned ft) { arith(v, 14u, fd, fp4::sub(load(v.acc), cross(v, fs, ft))); }
 
 inline void abs(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs) {
     apply(v, dest, ft, [&](int i) { return v.vf[fs].w[i] & fp::kAbs; });

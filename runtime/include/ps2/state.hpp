@@ -1,7 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -175,6 +177,43 @@ public:
 private:
     const std::uint8_t *at_;
     const std::uint8_t *end_;
+};
+
+// A state is larger than what a browser build has to spare, so files are
+// written and read through a small buffer instead of being held whole.
+class FileStream : public Stream {
+public:
+    FileStream(std::FILE *file, bool saving) : Stream(saving), file_(file), buffer_(1u << 20) {}
+    void bytes(void *data, std::size_t size) override {
+        auto *p = static_cast<std::uint8_t *>(data);
+        while (size) {
+            if (saving() ? used_ == buffer_.size() : used_ == filled_) turn();
+            const std::size_t n = std::min(size, (saving() ? buffer_.size() : filled_) - used_);
+            if (saving()) std::memcpy(buffer_.data() + used_, p, n);
+            else std::memcpy(p, buffer_.data() + used_, n);
+            used_ += n;
+            p += n;
+            size -= n;
+            total_ += n;
+        }
+    }
+    void flush() {
+        if (used_ && std::fwrite(buffer_.data(), 1, used_, file_) != used_) throw std::runtime_error("cannot write the state file");
+        used_ = 0;
+    }
+    std::size_t total() const { return total_; }
+
+private:
+    void turn() {
+        if (saving()) return flush();
+        filled_ = std::fread(buffer_.data(), 1, buffer_.size(), file_);
+        used_ = 0;
+        if (!filled_) throw std::runtime_error("state file is truncated");
+    }
+
+    std::FILE *file_;
+    std::vector<std::uint8_t> buffer_;
+    std::size_t used_ = 0, filled_ = 0, total_ = 0;
 };
 
 }

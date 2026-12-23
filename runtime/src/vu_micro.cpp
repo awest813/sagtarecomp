@@ -19,6 +19,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -740,6 +741,9 @@ struct Candidate {
     ProgramFn jit = nullptr;
 };
 
+// Programs remembered per entry address; games load many at the same one
+constexpr std::size_t kCandidates = 32;
+
 struct EntryCache {
     std::uint32_t generation = 0;
     std::uint64_t key = 0;
@@ -749,16 +753,16 @@ struct EntryCache {
     std::uint32_t next = 0;
 };
 
-bool candidate_matches(const Candidate &c) {
+bool candidate_matches(const Candidate &c, const std::uint8_t *loaded) {
     const std::uint8_t *code = c.code.data();
     for (std::size_t i = 0; i < c.runs.size(); i += 2) {
-        if (std::memcmp(g_vu1_code + c.runs[i], code, c.runs[i + 1]) != 0) return false;
+        if (std::memcmp(loaded + c.runs[i], code, c.runs[i + 1]) != 0) return false;
         code += c.runs[i + 1];
     }
     return true;
 }
 
-Candidate make_candidate(std::vector<std::uint32_t> pcs) {
+Candidate make_candidate(std::vector<std::uint32_t> pcs, const std::uint8_t *loaded) {
     std::sort(pcs.begin(), pcs.end());
     Candidate c;
     for (std::uint32_t pc : pcs) {
@@ -767,7 +771,7 @@ Candidate make_candidate(std::vector<std::uint32_t> pcs) {
             c.runs.push_back(pc);
             c.runs.push_back(8);
         }
-        c.code.insert(c.code.end(), g_vu1_code + pc, g_vu1_code + pc + 8);
+        c.code.insert(c.code.end(), loaded + pc, loaded + pc + 8);
     }
     return c;
 }
@@ -782,7 +786,7 @@ ProgramFn jit_program(std::uint64_t key, std::uint32_t address) {
     g_jit_programs[key] = fn;
     return fn;
 }
-EntryCache g_entries[2048];
+EntryCache g_entries[2048], g_entries0[512];
 
 void code_changed(int unit) {
     g_scan[unit & 1] = true;
@@ -802,6 +806,11 @@ void kick(int unit, std::uint32_t address) {
 
 std::uint32_t top(int unit) { return g_top[unit]; }
 std::uint32_t itop(int unit) { return g_itop[unit]; }
+
+// Instructions after which a program is taken for one that never ends. San
+// Andreas draws the water around the camera with one that runs for more than
+// a million; stopping it early leaves holes in the sea.
+constexpr std::uint32_t kRunaway = 16'000'000;
 
 ProgramFn lookup(std::uint32_t address);
 
@@ -857,6 +866,7 @@ void check_jit(ProgramFn compiled, ProgramFn jit) {
 }
 
 void run_entry(int unit, std::uint32_t pc);
+void run_exact(int n, std::uint32_t address);
 void run_fast(int n, std::uint32_t address);
 
 void check_jit_against_interpreter(ProgramFn jit, std::uint32_t pc) {
@@ -908,7 +918,7 @@ void interpret(int unit, std::uint32_t pc) {
         return;
     }
     if (unit != 1) {
-        run_entry(unit, pc);
+        run_exact(unit, pc);
         return;
     }
     if (g_chaining) {
@@ -949,7 +959,16 @@ void run_entry(int unit, std::uint32_t pc) {
                 const Vu0Regs before = g_vu1;
                 std::memcpy(before_mem, g_vu1_mem, sizeof before_mem);
                 std::int64_t escape = -1;
-                const std::uint64_t key = program_key(g_vu1_code, reachable(g_vu1_code, 16383u, pc & 16383u), pc & 16383u);
+                const std::vector<std::uint32_t> pcs = reachable(g_vu1_code, 16383u, pc & 16383u);
+                const std::uint64_t key = program_key(g_vu1_code, pcs, pc & 16383u);
+                // Compiled programs leave out the MAC and status flags when nothing in them reads either
+                bool reads_flags = false;
+                for (const std::uint32_t at : pcs) {
+                    std::uint32_t word[2];
+                    std::memcpy(word, g_vu1_code + at, 8);
+                    const std::uint32_t op = word[0] >> 25;
+                    reads_flags = reads_flags || (!(word[1] & 0x80000000u) && op >= 0x14u && op <= 0x1Bu);
+                }
                 g_capture = &escape;
                 fn(g_vu1, g_vu1_mem);
                 g_capture = nullptr;
@@ -964,6 +983,10 @@ void run_entry(int unit, std::uint32_t pc) {
                 run_fast(1, pc);
                 g_reference_dry = false;
                 checking = false;
+                if (!reads_flags) {
+                    g_vu1.mac = after.mac;
+                    g_vu1.status = after.status;
+                }
                 if (escape < 0 && (std::memcmp(&after, &g_vu1, sizeof after) != 0 || std::memcmp(run_mem, g_vu1_mem, sizeof run_mem) != 0)) {
                     if (++mismatches <= 20) {
                         int vf = -1;
@@ -1013,13 +1036,33 @@ void run_entry(int unit, std::uint32_t pc) {
     run_fast(unit, pc);
 }
 
+// Hands a program without a compiled form to whoever collects them; 16 KiB of code for either unit
+void report_program(std::uint64_t key, std::uint32_t entry, const std::uint8_t *code) {
+    static const std::string record = record_dir();
+    if (record.empty() && !g_options.on_vu_program) return;
+    char name[64];
+    std::snprintf(name, sizeof name, "%016llX_%04X.bin", static_cast<unsigned long long>(key), entry);
+    if (g_options.on_vu_program) {
+        static std::mutex mutex;
+        static std::unordered_set<std::string> reported;
+        const std::lock_guard lock(mutex);
+        if (reported.insert(name).second) g_options.on_vu_program(name, code, 16384);
+        return;
+    }
+    const std::filesystem::path path = std::filesystem::path(record) / name;
+    if (!std::filesystem::exists(path)) {
+        std::filesystem::create_directories(record);
+        std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char *>(code), 16384);
+    }
+}
+
 ProgramFn lookup(std::uint32_t address) {
     EntryCache &e = g_entries[(address & 16383u) >> 3];
     g_last_key = 0;
     if (e.generation == g_generation[1]) return e.function;
     e.generation = g_generation[1];
     for (const Candidate &c : e.candidates)
-        if (candidate_matches(c)) {
+        if (candidate_matches(c, g_vu1_code)) {
             e.function = c.function;
             e.jit = c.jit;
             e.key = c.key;
@@ -1035,26 +1078,37 @@ ProgramFn lookup(std::uint32_t address) {
     const int jit_mode = jit::mode();
     if (jit_mode == 2 || (jit_mode >= 1 && jit_mode != 3 && !e.function)) e.function = jit_program(key, address);
     else if (jit_mode == 3) e.jit = jit_program(key, address);
-    Candidate c = make_candidate(pcs);
+    Candidate c = make_candidate(pcs, g_vu1_code);
     c.key = key;
     c.function = e.function;
     c.jit = e.jit;
-    if (e.candidates.size() < 8) e.candidates.push_back(std::move(c));
-    else e.candidates[e.next++ % 8] = std::move(c);
-    static const std::string record = record_dir();
-    if (!e.function && (!record.empty() || g_options.on_vu_program)) {
-        char name[64];
-        std::snprintf(name, sizeof name, "%016llX_%04X.bin", static_cast<unsigned long long>(key), address & 16383u);
-        if (g_options.on_vu_program) {
-            static std::unordered_set<std::string> reported;
-            if (reported.insert(name).second) g_options.on_vu_program(name, g_vu1_code, 16384);
-            return e.function;
-        }
-        const std::filesystem::path path = std::filesystem::path(record) / name;
-        if (!std::filesystem::exists(path)) {
-            std::filesystem::create_directories(record);
-            std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char *>(g_vu1_code), 16384);
-        }
+    if (e.candidates.size() < kCandidates) e.candidates.push_back(std::move(c));
+    else e.candidates[e.next++ % kCandidates] = std::move(c);
+    if (!e.function) report_program(key, address & 16383u, g_vu1_code);
+    return e.function;
+}
+
+// The compiled form of a VU0 program, or null. There is no JIT for these: it
+// would round as VU1's programs do.
+ProgramFn lookup0(std::uint32_t address) {
+    EntryCache &e = g_entries0[(address & 4095u) >> 3];
+    if (e.generation == g_generation[0]) return e.function;
+    e.generation = g_generation[0];
+    for (const Candidate &c : e.candidates)
+        if (candidate_matches(c, g_vu0_code)) return e.function = c.function;
+    const std::vector<std::uint32_t> pcs = reachable(g_vu0_code, 4095u, address & 4095u);
+    const std::uint64_t key = program_key(g_vu0_code, pcs, address & 4095u) ^ kVu0Key;
+    const auto it = g_programs.find(key);
+    e.function = it == g_programs.end() ? nullptr : it->second;
+    Candidate c = make_candidate(pcs, g_vu0_code);
+    c.key = key;
+    c.function = e.function;
+    if (e.candidates.size() < kCandidates) e.candidates.push_back(std::move(c));
+    else e.candidates[e.next++ % kCandidates] = std::move(c);
+    if (!e.function) {
+        static std::uint8_t padded[16384];
+        std::memcpy(padded, g_vu0_code, sizeof g_vu0_code);
+        report_program(key, address & 4095u, padded);
     }
     return e.function;
 }
@@ -1076,7 +1130,7 @@ void run_fast(int n, std::uint32_t address) {
     static const bool record_jumps = !record_dir().empty() || static_cast<bool>(g_options.on_vu_program);
     if (count && ++calls % 20000 == 0) std::fprintf(stderr, "[vu1] %llu calls, %llu instructions\n", (unsigned long long)calls, (unsigned long long)total);
     BranchView view;
-    for (std::uint32_t steps = 0; steps < 1'000'000; ++steps, ++total) {
+    for (std::uint32_t steps = 0; steps < kRunaway; ++steps, ++total) {
         std::uint32_t lo, hi;
         std::memcpy(&lo, u.code + pc, 4);
         std::memcpy(&hi, u.code + pc + 4, 4);
@@ -1138,12 +1192,55 @@ void run_fast(int n, std::uint32_t address) {
     std::fprintf(stderr, "[vu%d] program at 0x%04X did not end\n", n, address);
 }
 
+// Runs a compiled VU0 program and, from the same state, the interpreter: they must agree on everything.
+void check_vu0(ProgramFn fn, std::uint32_t address) {
+    static std::uint64_t checked = 0, mismatches = 0;
+    static std::uint8_t before_mem[4096], run_mem[4096];
+    Vu0Regs &r = g_cpu.vu0;
+    const Vu0Regs before = r;
+    std::memcpy(before_mem, g_vu0_mem, sizeof before_mem);
+    fn(r, g_vu0_mem);
+    const Vu0Regs after = r;
+    std::memcpy(run_mem, g_vu0_mem, sizeof run_mem);
+    r = before;
+    std::memcpy(g_vu0_mem, before_mem, sizeof before_mem);
+    run_exact(0, address);
+    if (std::memcmp(&after, &r, sizeof after) != 0 || std::memcmp(run_mem, g_vu0_mem, sizeof run_mem) != 0) {
+        if (++mismatches <= 20) {
+            int vf = -1, vi = -1;
+            for (int i = 0; i < 32 && vf < 0; ++i)
+                if (std::memcmp(&after.vf[i], &r.vf[i], 16) != 0) vf = i;
+            for (int i = 0; i < 16 && vi < 0; ++i)
+                if (after.vi[i] != r.vi[i]) vi = i;
+            std::fprintf(stderr, "[vu0-check] key %016llX entry %04X: vf%d vi%d acc %d q %d i %d r %d mac %d status %d clip %d tpc %d mem %d\n",
+                         static_cast<unsigned long long>(program_key(g_vu0_code, reachable(g_vu0_code, 4095u, address & 4095u), address & 4095u) ^ kVu0Key), address & 4095u, vf, vi,
+                         std::memcmp(&after.acc, &r.acc, 16) != 0, after.q != r.q, after.i != r.i, after.r != r.r, after.mac != r.mac, after.status != r.status,
+                         after.clip != r.clip, after.tpc != r.tpc, std::memcmp(run_mem, g_vu0_mem, sizeof run_mem) != 0);
+        }
+    }
+    if (++checked == 1 || checked % 10000 == 0)
+        std::fprintf(stderr, "[vu0-check-summary] %llu calls, %llu mismatches\n", static_cast<unsigned long long>(checked), static_cast<unsigned long long>(mismatches));
+}
+
 void run(int n, std::uint32_t address) {
     static const bool exact = std::getenv("PS2_VU_EXACT") != nullptr;
     if (n == 1 && !exact) {
         interpret(n, address);
         return;
     }
+    if (n == 0 && !exact) {
+        static const bool interpret_only = std::getenv("PS2_VU_INTERPRET") != nullptr;
+        static const bool check = std::getenv("PS2_VU_CHECK") != nullptr;
+        if (const ProgramFn fn = interpret_only ? nullptr : lookup0(address)) {
+            if (check) check_vu0(fn, address);
+            else fn(g_cpu.vu0, g_vu0_mem);
+            return;
+        }
+    }
+    run_exact(n, address);
+}
+
+void run_exact(int n, std::uint32_t address) {
     Unit u = unit_of(n);
     Vu0Regs &r = *u.regs;
     vuops::FlagPipe pipe;
@@ -1152,7 +1249,7 @@ void run(int n, std::uint32_t address) {
     std::uint32_t pc = address & u.code_mask, npc = (pc + 8u) & u.code_mask;
     bool ending = false;
     BranchView view;
-    for (std::uint32_t steps = 0; steps < 1'000'000; ++steps) {
+    for (std::uint32_t steps = 0; steps < kRunaway; ++steps) {
         std::uint32_t lo, hi;
         std::memcpy(&lo, u.code + pc, 4);
         std::memcpy(&hi, u.code + pc + 4, 4);

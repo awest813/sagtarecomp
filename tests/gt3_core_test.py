@@ -1,6 +1,7 @@
 """Game-free CORE wrapper/conversion and port-script selection regressions."""
 import importlib.util
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -75,7 +76,8 @@ python3() {
   else return 1; fi
 }
 '''
-            result = subprocess.run(['bash', '-euo', 'pipefail', '-c', mock + stage + '\nprintf "%s\\n" "$elf"'],
+            # Plain 'bash' would start WSL's on Windows, whatever PATH says
+            result = subprocess.run([shutil.which('bash') or 'bash', '-euo', 'pipefail', '-c', mock + stage + '\nprintf "%s\\n" "$elf"'],
                                     env=env, text=True, capture_output=True, check=True)
             return Path(result.stdout.strip()).name, calls.read_text() if calls.exists() else ''
 

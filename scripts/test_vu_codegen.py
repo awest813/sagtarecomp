@@ -30,7 +30,7 @@ int main(int argc, char **argv) {
     const auto branch = [](unsigned op, unsigned is, unsigned it, unsigned from, unsigned to) {
         return (op << 25) | (is << 11) | (it << 16) | (((to - from - 8u) / 8u) & 0x7FFu);
     };
-    for (int test = 0; test < 10; ++test) {
+    for (int test = 0; test < 11; ++test) {
         Program p{static_cast<std::uint64_t>(test), 0, std::vector<std::uint8_t>(16384)};
         const auto put = [&](unsigned pc, std::uint32_t lo, std::uint32_t hi = unop) {
             std::memcpy(p.code.data() + pc, &lo, 4);
@@ -55,6 +55,13 @@ int main(int argc, char **argv) {
         } else if (test == 8) {
             // FSSET clears the sticky flags after its upper instruction set them.
             put(0, 0x15u << 25, (0xFu << 21) | (2u << 16) | (1u << 11) | (3u << 6) | 0x28u | end);
+        } else if (test == 10) {
+            // MAX and MINI keep integers held in float registers, and order the
+            // two zeros: x takes MAX(0, 5), then MINI(that, 9) and MAX(-0, +0).
+            const auto op = [](unsigned funct, unsigned fd, unsigned fs, unsigned ft) { return (8u << 21) | (ft << 16) | (fs << 11) | (fd << 6) | funct; };
+            put(0, nop, op(0x2B, 6, 0, 4));
+            put(32, nop, op(0x2F, 7, 6, 5));
+            put(40, nop, op(0x2B, 8, 9, 0) | end);
         } else if (test == 9) {
             // Clip flags reach FCGET four cycles after CLIP, waits included: the
             // MTIR waits two cycles for the MFIR, so the FCGET three instructions
@@ -79,21 +86,46 @@ int main(int argc, char **argv) {
         if (!ps2::vu::jit::translate(p.code.data(), 0, {0x1000}, wasm)) return 1;
         std::ofstream(out / std::format("{}.wasm", test), std::ios::binary).write(reinterpret_cast<const char *>(wasm.data()), wasm.size());
     }
+    {
+        // VU0: calls a routine that adds, which cuts the sum off where VU1 would
+        // round it up, comes back, and stores past the end of its 4 KiB.
+        select_unit(true);
+        Program p{0, 0, std::vector<std::uint8_t>(16384), true};
+        const auto put = [&](unsigned pc, std::uint32_t lo, std::uint32_t hi = unop) {
+            std::memcpy(p.code.data() + pc, &lo, 4);
+            std::memcpy(p.code.data() + pc + 4, &hi, 4);
+        };
+        for (unsigned pc = 0; pc < 128; pc += 8) put(pc, nop);
+        put(0, branch(0x21, 0, 15, 0, 40));
+        put(16, addi(2, 0, 256));
+        put(24, (1u << 25) | (15u << 21) | (2u << 16) | (3u << 11), unop | end);
+        put(40, nop, (0xFu << 21) | (2u << 16) | (1u << 11) | (3u << 6) | 0x28u);
+        put(48, (0x24u << 25) | (15u << 11));
+        std::string name;
+        native << generate(p, name);
+        if (g_leaves) return 1;
+        select_unit(false);
+    }
     native << "int main() {\n";
-    for (int test = 0; test < 10; ++test) {
+    for (int test = 0; test < 11; ++test) {
         native << "{ Vu0Regs r{}; std::uint8_t mem[16384]{}; r.vi[1]=2; r.vi[3]=2; r.clip=1;"
                   "for (int i=0;i<4;++i) r.vf[1].w[i]=0xBF800000; r.vf[0].w[3]=0x3F800000;\n";
         if (test == 5) native << "r.vi[1]=0xFFFF;\n";
         if (test == 9) native << "r.vf[3].w[3]=0x3F000000;\n";
+        if (test == 10) native << "r.vf[4].w[0]=5; r.vf[5].w[0]=9; r.vf[9].w[0]=0x80000000;\n";
         native << std::format("vu1_{:016X}(r, mem);\n", test);
-        native << (test == 9   ? "if (r.vi[2] != 0xA80) return 1;\n"
+        native << (test == 10  ? "if (r.vf[6].w[0] != 5 || r.vf[7].w[0] != 5 || r.vf[8].w[0] != 0) return 1;\n"
+                   : test == 9 ? "if (r.vi[2] != 0xA80) return 1;\n"
                    : test == 8 ? "if (r.mac != 0xF0 || r.status != 0x02) return 1;\n"
                    : test >= 6 ? "if (r.tpc != 8) return 1;\n"
                    : test == 4 ? "if (r.mac != 0xF0 || r.status != 0x82) return 1;\n"
                                : "if (r.vi[2] != 2) return 1;\n");
         native << "}\n";
     }
-    native << "puts(\"10 native VU regressions passed\"); }\n";
+    native << "{ Vu0Regs r{}; std::uint8_t mem[4096]{}; for (int i=0;i<4;++i) { r.vf[1].w[i]=0x3F800000; r.vf[2].w[i]=0x33C00000; }\n"
+              "vu0_0000000000000000(r, mem); std::uint32_t x; std::memcpy(&x, mem, 4);\n"
+              "if (x != 0x3F800000 || r.vi[15] != 2 || r.tpc != 40) return 1; }\n"
+              "puts(\"12 native VU regressions passed\"); }\n";
     std::ofstream offsets(out / "offsets.json");
     using ps2::vuops::FlagPipe;
     offsets << std::format("{{\"vi\":{},\"vf\":{},\"clip\":{},\"mac\":{},\"status\":{},\"tpc\":{},\"t\":{},\"stalls\":{},\"ch\":{},\"clip_ts\":{},\"clip_v\":{}}}",
@@ -108,7 +140,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const dir = process.argv[2];
 const off = JSON.parse(fs.readFileSync(path.join(dir, 'offsets.json')));
-for (let test = 0; test < 10; ++test) {
+for (let test = 0; test < 11; ++test) {
   const memory = new WebAssembly.Memory({initial: 1, maximum: 65536, shared: true});
   const view = new DataView(memory.buffer);
   const r = 0x3000;
@@ -118,6 +150,7 @@ for (let test = 0; test < 10; ++test) {
   view.setUint32(r + off.vf + 12, 0x3F800000, true);
   for (let i = 0; i < 4; ++i) view.setUint32(r + off.vf + 16 + 4*i, 0xBF800000, true);
   if (test === 9) view.setUint32(r + off.vf + 3*16 + 12, 0x3F000000, true);
+  if (test === 10) [[4, 5], [5, 9], [9, 0x80000000]].forEach(([n, v]) => view.setUint32(r + off.vf + n*16, v, true));
   const mod = new WebAssembly.Module(fs.readFileSync(path.join(dir, `${test}.wasm`)));
   const env = {memory};
   for (const imp of WebAssembly.Module.imports(mod)) {
@@ -137,7 +170,10 @@ for (let test = 0; test < 10; ++test) {
   env.status = () => 0;
   env.force_mac = () => {};
   new WebAssembly.Instance(mod, {env}).exports.run(r, 0x4000);
-  if (test === 9) {
+  if (test === 10) {
+    const x = (n) => view.getUint32(r + off.vf + n*16, true);
+    if (x(6) !== 5 || x(7) !== 5 || x(8) !== 0) throw Error(`MAX or MINI took a small value for zero: ${x(6)} ${x(7)} ${x(8)}`);
+  } else if (test === 9) {
     if (view.getUint16(r + off.vi + 4, true) !== 0xA80) throw Error('Clip flags ignored the wait before FCGET');
   } else if (test === 8) {
     if (view.getUint32(r + off.mac, true) !== 0xF0 || view.getUint32(r + off.status, true) !== 0x02)
@@ -151,7 +187,7 @@ for (let test = 0; test < 10; ++test) {
     throw Error(`Branch VI regression ${test}`);
   }
 }
-console.log('10 Wasm VU regressions passed');
+console.log('11 Wasm VU regressions passed');
 '''
 
 

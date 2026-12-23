@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GTA: San Andreas — PS2 WebGPU Recomp</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23e8b954'/%3E%3Cpath d='M12 9v14l11-7z' fill='%23141418'/%3E%3C/svg%3E">
 <style>
   :root { color-scheme: dark; --accent: #e8b954; --bg: #0b0b0d; --card: #14151b; --border: #2b2f3d; --muted: #98a2b3; }
   * { box-sizing: border-box; }
@@ -37,7 +38,7 @@
     <div class="head">
       <div>
         <h1>GTA: San Andreas — WebGPU Recomp</h1>
-        <p class="sub">Static PS2 Recompilation · WebAssembly SIMD + WebGPU · Chrome, Edge &amp; ChromeOS</p>
+        <p class="sub">Static PS2 Recompilation · WebAssembly SIMD + WebGPU · Chrome, Edge, Firefox 153+ &amp; ChromeOS</p>
       </div>
       <span class="badge" id="env-badge">Checking browser…</span>
     </div>
@@ -57,7 +58,7 @@ python scripts/port_win.py gtasa "Grand Theft Auto - San Andreas (USA) (v3.00).i
 python scripts/build_web_win.py gtasa
 python scripts/serve.py build/web-gtasa "Grand Theft Auto - San Andreas (USA) (v3.00).iso" 8620 --game games/gtasa</pre>
     <p class="note">
-      Then open <strong>http://127.0.0.1:8620/</strong> in Chrome, Edge, or ChromeOS (121+).
+      Then open <strong>http://127.0.0.1:8620/</strong> in Chrome, Edge, Firefox (153+) or ChromeOS (121+).
       No copyrighted PS2 game assets, ISOs, or compiled game binaries are hosted in this public repository — supply your own legal PS2 dump locally.
       Source &amp; docs: <a href="https://github.com/awest813/sagtarecomp" target="_blank" rel="noopener">github.com/awest813/sagtarecomp</a>.
     </p>

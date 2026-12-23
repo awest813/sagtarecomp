@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace ps2::gs::raster {
 
@@ -139,7 +140,13 @@ std::uint32_t z_max(std::uint32_t psm) {
     }
 }
 
-void plot(const Setup &s, int x, int y, const Attr &at) {
+std::uint32_t texel(const Setup &s, const Attr &at) {
+    if (s.fst) return sample(s, at.s / 16.0f, at.t / 16.0f);
+    const float q = at.q != 0.0f ? at.q : 1.0f;
+    return sample(s, at.s / q * static_cast<float>(1 << s.tw), at.t / q * static_cast<float>(1 << s.th));
+}
+
+void plot(const Setup &s, int x, int y, const Attr &at, const std::uint32_t *sampled = nullptr) {
     if (x < s.scax0 || x > s.scax1 || y < s.scay0 || y > s.scay1) return;
     if (s.scanmsk == 2 && !(y & 1)) return;
     if (s.scanmsk == 3 && (y & 1)) return;
@@ -150,16 +157,7 @@ void plot(const Setup &s, int x, int y, const Attr &at) {
 
     int r = static_cast<int>(at.r), g = static_cast<int>(at.g), b = static_cast<int>(at.b), a = static_cast<int>(at.a);
     if (s.tme) {
-        float u, v;
-        if (s.fst) {
-            u = at.s / 16.0f;
-            v = at.t / 16.0f;
-        } else {
-            const float q = at.q != 0.0f ? at.q : 1.0f;
-            u = at.s / q * static_cast<float>(1 << s.tw);
-            v = at.t / q * static_cast<float>(1 << s.th);
-        }
-        const std::uint32_t t = sample(s, u, v);
+        const std::uint32_t t = sampled ? *sampled : texel(s, at);
         const int tr = static_cast<int>(t & 0xFFu), tg = static_cast<int>((t >> 8) & 0xFFu), tb = static_cast<int>((t >> 16) & 0xFFu), ta = static_cast<int>(t >> 24);
         switch (s.tfx) {
         case 0:
@@ -315,7 +313,10 @@ Setup make_setup(const State &st) {
     s.atst = static_cast<int>(c.test >> 1) & 7;
     s.aref = static_cast<std::uint32_t>(c.test >> 4) & 0xFFu;
     s.afail = static_cast<int>(c.test >> 12) & 3;
-    s.date = (c.test >> 14) & 1u;
+    // Keeping only the destination's alpha exists for 32-bit frames alone
+    if (s.afail == 3 && s.fpsm != PSMCT32 && s.fpsm != PSMZ32) s.afail = 1;
+    // A frame without alpha passes the destination alpha test whatever it asks for
+    s.date = ((c.test >> 14) & 1u) && s.fpsm != PSMCT24 && s.fpsm != PSMZ24;
     s.datm = (c.test >> 15) & 1u;
     s.zte = (c.test >> 16) & 1u;
     s.ztst = static_cast<int>(c.test >> 17) & 3;
@@ -380,18 +381,46 @@ Attr attr_of(const Setup &s, const Vertex &v) {
     return a;
 }
 
-Attr lerp3(const Attr &a, const Attr &b, const Attr &c, float wa, float wb, float wc) {
+// a + (b - a) * wb + (c - a) * wc. Written as offsets from a, what all three
+// vertices share comes out exact: a weighted sum lands just below it wherever
+// the weights do not add up to 1, and a depth test against the same depth fails.
+Attr lerp3(const Attr &a, const Attr &b, const Attr &c, float wb, float wc) {
+    const auto mix = [&](float x, float y, float z) { return x + (y - x) * wb + (z - x) * wc; };
     Attr r;
-    r.r = a.r * wa + b.r * wb + c.r * wc;
-    r.g = a.g * wa + b.g * wb + c.g * wc;
-    r.b = a.b * wa + b.b * wb + c.b * wc;
-    r.a = a.a * wa + b.a * wb + c.a * wc;
-    r.s = a.s * wa + b.s * wb + c.s * wc;
-    r.t = a.t * wa + b.t * wb + c.t * wc;
-    r.q = a.q * wa + b.q * wb + c.q * wc;
-    r.f = a.f * wa + b.f * wb + c.f * wc;
-    r.z = a.z * wa + b.z * wb + c.z * wc;
+    r.r = mix(a.r, b.r, c.r);
+    r.g = mix(a.g, b.g, c.g);
+    r.b = mix(a.b, b.b, c.b);
+    r.a = mix(a.a, b.a, c.a);
+    r.s = mix(a.s, b.s, c.s);
+    r.t = mix(a.t, b.t, c.t);
+    r.q = mix(a.q, b.q, c.q);
+    r.f = mix(a.f, b.f, c.f);
+    r.z = a.z + (b.z - a.z) * wb + (c.z - a.z) * wc;
     return r;
+}
+
+// Whether the texture may share memory with rows 0 to maxy of the frame, taking every format as 32 bits a pixel
+bool reads_frame(const Setup &s, int maxy) {
+    const std::uint64_t frame = s.fbp * 256ull, texture = s.tbp * 256ull;
+    const std::uint64_t frame_end = frame + s.fbw * 64ull * (static_cast<std::uint64_t>(maxy) + 64) * 4;
+    const std::uint64_t texture_end = texture + s.tbw * 64ull * ((1ull << s.th) + 64) * 4;
+    return s.tme && frame < texture_end && texture < frame_end;
+}
+
+// Plots every pixel of a primitive that each() walks. A screen effect that draws
+// the frame over itself gets the picture from before the primitive, not the
+// pixels the primitive has already put down.
+template <typename Each>
+void plot_all(const Setup &s, int maxy, Each &&each) {
+    if (!reads_frame(s, maxy)) {
+        each([&](int x, int y, const Attr &at) { plot(s, x, y, at); });
+        return;
+    }
+    static std::vector<std::uint32_t> texels;
+    texels.clear();
+    each([&](int, int, const Attr &at) { texels.push_back(texel(s, at)); });
+    std::size_t next = 0;
+    each([&](int x, int y, const Attr &at) { plot(s, x, y, at, &texels[next++]); });
 }
 
 void triangle(const Setup &s, const Vertex *v) {
@@ -415,22 +444,21 @@ void triangle(const Setup &s, const Vertex *v) {
     const float inv = 1.0f / area;
     const float sg = area > 0.0f ? 1.0f : -1.0f;
     const auto edge_in = [](float e, float gx, float gy) { return e > 0.0f || (e == 0.0f && (gx > 0.0f || (gx == 0.0f && gy > 0.0f))); };
-    for (int y = miny; y <= maxy; ++y) {
-        const float py = static_cast<float>(y);
-        for (int x = minx; x <= maxx; ++x) {
-            const float px = static_cast<float>(x);
-            const float e0 = (x1 - px) * (y2 - py) - (x2 - px) * (y1 - py);
-            const float e1 = (x2 - px) * (y0 - py) - (x0 - px) * (y2 - py);
-            const float e2 = (x0 - px) * (y1 - py) - (x1 - px) * (y0 - py);
-            if (!edge_in(e0 * sg, (y1 - y2) * sg, (x2 - x1) * sg) || !edge_in(e1 * sg, (y2 - y0) * sg, (x0 - x2) * sg) ||
-                !edge_in(e2 * sg, (y0 - y1) * sg, (x1 - x0) * sg))
-                continue;
-            const float w0 = e0 * inv;
-            const float w1 = e1 * inv;
-            const float w2 = 1.0f - w0 - w1;
-            plot(s, x, y, lerp3(a0, a1, a2, w0, w1, w2));
+    plot_all(s, maxy, [&](auto &&body) {
+        for (int y = miny; y <= maxy; ++y) {
+            const float py = static_cast<float>(y);
+            for (int x = minx; x <= maxx; ++x) {
+                const float px = static_cast<float>(x);
+                const float e0 = (x1 - px) * (y2 - py) - (x2 - px) * (y1 - py);
+                const float e1 = (x2 - px) * (y0 - py) - (x0 - px) * (y2 - py);
+                const float e2 = (x0 - px) * (y1 - py) - (x1 - px) * (y0 - py);
+                if (!edge_in(e0 * sg, (y1 - y2) * sg, (x2 - x1) * sg) || !edge_in(e1 * sg, (y2 - y0) * sg, (x0 - x2) * sg) ||
+                    !edge_in(e2 * sg, (y0 - y1) * sg, (x1 - x0) * sg))
+                    continue;
+                body(x, y, lerp3(a0, a1, a2, e1 * inv, 1.0f - e0 * inv - e1 * inv));
+            }
         }
-    }
+    });
 }
 
 void sprite(const Setup &s, const Vertex *v) {
@@ -445,17 +473,20 @@ void sprite(const Setup &s, const Vertex *v) {
     const int maxy = std::min(s.scay1, static_cast<int>(std::ceil(bottom)) - 1);
     if (minx > maxx || miny > maxy) return;
     const float dx = x1 - x0, dy = y1 - y0;
-    Attr at = b;
-    for (int y = miny; y <= maxy; ++y) {
-        const float ty = dy != 0.0f ? (static_cast<float>(y) - y0) / dy : 0.0f;
-        at.t = a.t + (b.t - a.t) * ty;
-        for (int x = minx; x <= maxx; ++x) {
-            const float tx = dx != 0.0f ? (static_cast<float>(x) - x0) / dx : 0.0f;
-            at.s = a.s + (b.s - a.s) * tx;
-            at.q = s.fst ? 1.0f : b.q;
-            plot(s, x, y, at);
+    const auto each = [&](auto &&body) {
+        Attr at = b;
+        at.q = s.fst ? 1.0f : b.q;
+        for (int y = miny; y <= maxy; ++y) {
+            const float ty = dy != 0.0f ? (static_cast<float>(y) - y0) / dy : 0.0f;
+            at.t = a.t + (b.t - a.t) * ty;
+            for (int x = minx; x <= maxx; ++x) {
+                const float tx = dx != 0.0f ? (static_cast<float>(x) - x0) / dx : 0.0f;
+                at.s = a.s + (b.s - a.s) * tx;
+                body(x, y, at);
+            }
         }
-    }
+    };
+    plot_all(s, maxy, each);
 }
 
 void line(const Setup &s, const Vertex *v) {
@@ -467,7 +498,7 @@ void line(const Setup &s, const Vertex *v) {
     for (int i = 0; i < std::max(steps, 1); ++i) {
         const float t = steps ? static_cast<float>(i) / static_cast<float>(steps) : 0.0f;
         plot(s, static_cast<int>(std::lround(x0 + (x1 - x0) * t)), static_cast<int>(std::lround(y0 + (y1 - y0) * t)),
-             lerp3(a, b, b, 1.0f - t, t, 0.0f));
+             lerp3(a, b, b, t, 0.0f));
     }
 }
 

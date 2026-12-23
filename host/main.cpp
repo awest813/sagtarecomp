@@ -115,6 +115,10 @@ int main(int argc, char **argv) {
         else return usage();
     }
 
+    if (std::error_code error; !ps2::g_options.disc_path.empty() && !std::filesystem::exists(ps2::g_options.disc_path, error)) {
+        std::fprintf(stderr, "cannot find the disc image %s\n", ps2::g_options.disc_path.c_str());
+        return 1;
+    }
 #ifdef PS2_WINDOW
     if (window && !open_window(fullscreen)) return 1;
 #endif

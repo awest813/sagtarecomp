@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -16,13 +17,25 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr std::uint32_t kMask = 16383u;
+constexpr std::uint32_t kCodeSize = 16384u;
+// The unit of the program being translated: VU1's by default. VU0 has a
+// quarter of the memory, and its programs keep the PS2's exact rounding.
+std::uint32_t kMask = kCodeSize - 1;
+bool g_vu0 = false;
+// Set while generating: the program can end up in the interpreter
+bool g_leaves = false;
+
+void select_unit(bool vu0) {
+    g_vu0 = vu0;
+    kMask = vu0 ? kCodeSize / 4 - 1 : kCodeSize - 1;
+}
 constexpr int kAcc = 32;
 
 struct Program {
     std::uint64_t key;
     std::uint32_t entry;
     std::vector<std::uint8_t> code;
+    bool vu0 = false;
 };
 
 std::uint32_t word(const std::vector<std::uint8_t> &code, std::uint32_t at) {
@@ -148,6 +161,12 @@ Upper upper(std::uint32_t hi, bool flags_live, bool acc_local = false) {
     }
     unsigned d = dest;
     if (kind == Opmula || kind == Opmsub) d = 0xE;
+    if (g_vu0 && d == 0 && flags) {
+        // No lane is written, yet the flags of the last result are cleared
+        u.post = "flags(r, Reg128{}, 0u); fl.set_mac(r.mac, r.status); ";
+        u.sets_flags = true;
+        return u;
+    }
     if (d == 0 || (target == 0 && !(flags && flags_live))) return u;
     const auto b = [&](int i) -> std::string {
         switch (src) {
@@ -158,14 +177,15 @@ Upper upper(std::uint32_t hi, bool flags_live, bool acc_local = false) {
         }
     };
     const std::string dst = target == kAcc ? "r.acc" : std::format("r.vf[{}]", target);
-    const bool vector = kind == Add || kind == Sub || kind == Mul || kind == Madd || kind == Msub || kind == Max || kind == Min || kind == Abs || kind == Ftoi || kind == Itof;
+    const bool vector = kind == Add || kind == Sub || kind == Mul || kind == Madd || kind == Msub || kind == Max || kind == Min || kind == Abs || kind == Ftoi || kind == Itof ||
+                        (g_vu0 && (kind == Opmula || kind == Opmsub));
     const bool arithmetic = kind == Add || kind == Sub || kind == Mul || kind == Madd || kind == Msub;
     if (target != 0) {
         u.target = target;
         u.mask = d;
         u.normalized = vector && arithmetic;
     }
-    if (arithmetic) {
+    if (arithmetic && !g_vu0) {
         const auto operand = [&](unsigned reg) -> std::string {
             if (!reg) return vreg(0);
             u.shadow_reads.push_back(static_cast<int>(reg));
@@ -207,6 +227,17 @@ Upper upper(std::uint32_t hi, bool flags_live, bool acc_local = false) {
         case Abs: e = std::format("vabs({})", vs); break;
         case Ftoi: e = std::format("vftoi({}, {})", vs, frac); break;
         case Itof: e = std::format("vitof({}, {})", vs, frac); break;
+        // Only for VU0, whose sums are exact
+        case Add: if (g_vu0) e = std::format("fp4::add({}, {})", vs, vb); break;
+        case Sub: if (g_vu0) e = std::format("fp4::sub({}, {})", vs, vb); break;
+        case Mul: if (g_vu0) e = std::format("fp4::mul({}, {})", vs, vb); break;
+        case Madd: if (g_vu0) e = std::format("fp4::add(vload(r.acc), fp4::mul({}, {}))", vs, vb); break;
+        case Opmula:
+        case Opmsub:
+            e = std::format("fp4::mul(__builtin_shufflevector({0}, {0}, 1, 2, 0, 3), __builtin_shufflevector({1}, {1}, 2, 0, 1, 3))", vs, vb);
+            if (kind == Opmsub) e = std::format("fp4::sub(vload(r.acc), {})", e);
+            break;
+        case Msub: if (g_vu0) e = std::format("fp4::sub(vload(r.acc), fp4::mul({}, {}))", vs, vb); break;
         default: break;
         }
         if (!e.empty()) u.pre += std::format("const v4u uv = {}; ", e);
@@ -516,6 +547,7 @@ int vi_written(const std::string &code) {
 }
 
 std::string generate(const Program &p, std::string &name) {
+    g_leaves = false;
     const std::vector<std::uint32_t> pcs = ps2::vu::reachable(p.code.data(), kMask, p.entry);
     std::set<std::uint32_t> in(pcs.begin(), pcs.end());
     std::map<std::uint32_t, Lower> lowers;
@@ -534,6 +566,13 @@ std::string generate(const Program &p, std::string &name) {
         lowers[pc] = l;
     }
     std::map<std::uint32_t, bool> live_in;
+    // Where a register jump of VU0 can go: back behind one of the program's calls
+    std::set<std::uint32_t> returns;
+    if (g_vu0)
+        for (std::uint32_t pc : pcs) {
+            const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4), after = (pc + 16u) & kMask;
+            if (!(hi & 0x80000000u) && ps2::vu::is_branch(lo) && ps2::vu::links(lo) && in.count(after)) returns.insert(after);
+        }
     const auto successors = [&](std::uint32_t pc) {
         std::vector<std::int64_t> s{static_cast<std::int64_t>((pc + 8u) & kMask)};
         const std::uint32_t prev = (pc - 8u) & kMask;
@@ -542,6 +581,7 @@ std::string generate(const Program &p, std::string &name) {
             const std::uint32_t phi = word(p.code, prev + 4);
             if (pl.branch) s.push_back(pl.target);
             if (pl.jump || (phi & 0x40000000u)) s.push_back(-1);
+            if (pl.jump) s.insert(s.end(), returns.begin(), returns.end());
         }
         return s;
     };
@@ -568,7 +608,7 @@ std::string generate(const Program &p, std::string &name) {
     }
     std::map<std::uint32_t, int> def;
     std::map<std::uint32_t, std::vector<std::uint32_t>> preds;
-    std::set<std::uint32_t> targets;
+    std::set<std::uint32_t> targets = returns;
     for (std::uint32_t pc : pcs) {
         const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
         def[pc] = (hi & 0x80000000u) || ps2::vu::branch_delay_exempt(lo) ? -1 : vi_written(lowers[pc].code);
@@ -604,7 +644,7 @@ std::string generate(const Program &p, std::string &name) {
         for (int reg : upper(hi, true).shadow_reads) shadowed.insert(reg);
     }
     const bool acc_local = shadowed.count(kAcc) && !has_opm && !any_flags && !any_status;
-    name = std::format("vu1_{:016X}", p.key);
+    name = std::format("vu{}_{:016X}", p.vu0 ? 0 : 1, p.key);
     const bool need_pipe = any_flags || any_clip || any_q;
     const bool need_start = any_flags || any_clip;
     std::string o = std::format("void {}(Vu0Regs &__restrict r, std::uint8_t *__restrict mem) {{\n", name);
@@ -620,7 +660,8 @@ std::string generate(const Program &p, std::string &name) {
         const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
         bool out_live = false;
         for (std::int64_t s : successors(pc)) out_live = out_live || s < 0 || !in.count(static_cast<std::uint32_t>(s)) || live_in[static_cast<std::uint32_t>(s)];
-        const Upper u = upper(hi, any_status ? true : (any_flags && out_live), acc_local);
+        // The game can read VU0's flags after the program (CFC2)
+        const Upper u = upper(hi, any_status || g_vu0 ? true : (any_flags && out_live), acc_local);
         const Lower &l = lowers[pc];
         std::string body;
         if (keep_bk.count(pc)) body += std::format("next_bk = r.vi[{}]; ", def[pc]);
@@ -633,7 +674,7 @@ std::string generate(const Program &p, std::string &name) {
             }
         }
         if (hi & 0x80000000u) body += std::format("r.i = {}u; ", lo);
-        else if (!l.supported) body += std::format("vu::interpret(1, {}u); return; ", pc);
+        else if (!l.supported) g_leaves = true, body += std::format("vu::interpret(1, {}u); return; ", pc);
         else body += lcode;
         if (keep_bk.count(pc)) body += "bk = next_bk; ";
         if (set_bi.count(pc)) body += std::format("bi = {}u; ", std::max(def[pc], 0));
@@ -671,9 +712,23 @@ std::string generate(const Program &p, std::string &name) {
             if (pl.jump) o += "    if (pendj) { pendj = false; goto dispatch; }\n";
         }
         const std::uint32_t next = (pc + 8u) & kMask;
-        if (!in.count(next)) o += std::format("    vu::interpret(1, {}u);\n    return;\n", next);
+        bool falls_through = true;
+        if (g_vu0 && in.count(prev) && !targets.count(pc) && pc != (p.entry & kMask)) {
+            // The slot after an end bit or an unconditional branch, reached only through it
+            const std::uint32_t plo = word(p.code, prev), phi = word(p.code, prev + 4);
+            const bool jumps = !(phi & 0x80000000u) && ps2::vu::is_branch(plo) && (ps2::vu::is_unconditional(plo) || ps2::vu::is_jump_register(plo));
+            falls_through = !(phi & 0x40000000u) && !jumps;
+        }
+        if (!in.count(next) && falls_through) g_leaves = true;
+        if (!in.count(next) && falls_through) o += std::format("    vu::interpret(1, {}u);\n    return;\n", next);
     }
-    o += "dispatch:\n    vu::interpret(1, jpc);\n    return;\n}\n\n";
+    if (!g_vu0 || o.find("goto dispatch;") != std::string::npos) {
+        g_leaves = g_leaves || returns.empty();
+        o += "dispatch:\n";
+        for (std::uint32_t pc : returns) o += std::format("    if (jpc == {}u) goto {};\n", pc, label(pc));
+        o += "    vu::interpret(1, jpc);\n    return;\n";
+    }
+    o += "}\n\n";
     if (acc_local) {
         replace_all(o, "vu::interpret(", "vstore(r.acc, nacc); vu::interpret(");
         replace_all(o, "r.tpc = ", "vstore(r.acc, nacc); r.tpc = ");
@@ -681,6 +736,13 @@ std::string generate(const Program &p, std::string &name) {
     if (any_q) {
         replace_all(o, "vu::interpret(", "fl.flush_q(r); vu::interpret(");
         replace_all(o, "r.tpc = ", "fl.flush_q(r); r.tpc = ");
+    }
+    if (g_vu0) {
+        replace_all(o, "qword(mem, ", "qword0(mem, ");
+        replace_all(o, "vu::top(1)", "vu::top(0)");
+        replace_all(o, "vu::itop(1)", "vu::itop(0)");
+        replace_all(o, "vu::interpret(1, ", "vu::interpret(0, ");
+        if (!need_pipe) replace_all(o, "fl.set_mac(r.mac, r.status); ", "");
     }
     return local_vf(local_vi(o));
 }
@@ -693,23 +755,37 @@ int main(int argc, char **argv) {
         return 1;
     }
     const fs::path in_dir = argv[1], out_dir = argv[2];
-    std::vector<Program> programs;
+    std::vector<Program> programs, vu0;
     for (const auto &e : fs::directory_iterator(in_dir)) {
         if (e.path().extension() != ".bin") continue;
         unsigned long long key = 0;
         unsigned entry = 0;
         if (std::sscanf(e.path().stem().string().c_str(), "%llx_%x", &key, &entry) != 2) continue;
         std::ifstream f(e.path(), std::ios::binary);
-        Program p{key, entry, std::vector<std::uint8_t>(kMask + 1)};
+        Program p{key, entry, std::vector<std::uint8_t>(kCodeSize)};
         f.read(reinterpret_cast<char *>(p.code.data()), static_cast<std::streamsize>(p.code.size()));
-        const auto pcs = ps2::vu::reachable(p.code.data(), kMask, entry);
-        if (ps2::vu::program_key(p.code.data(), pcs, entry) != key) {
-            std::fprintf(stderr, "%s: key mismatch, skipped\n", e.path().filename().c_str());
+        const auto key_of = [&] { return ps2::vu::program_key(p.code.data(), ps2::vu::reachable(p.code.data(), kMask, entry), entry); };
+        select_unit(true);
+        p.vu0 = entry <= kMask && (key_of() ^ ps2::vu::kVu0Key) == key;
+        if (p.vu0) {
+            // A program its interpreter would have to finish is left to it whole
+            std::string name;
+            const std::string text = generate(p, name);
+            const bool whole = !ps2::vu::branch_in_delay_slot(p.code.data(), kMask, entry) && !g_leaves &&
+                               text.find("return; }\n") != std::string::npos && text.find("efu(") == std::string::npos && text.find("vu::kick(") == std::string::npos;
+            if (whole) vu0.push_back(std::move(p));
+            else std::fprintf(stderr, "%s: left to the interpreter\n", e.path().filename().string().c_str());
+            continue;
+        }
+        select_unit(false);
+        if (key_of() != key) {
+            std::fprintf(stderr, "%s: key mismatch, skipped\n", e.path().filename().string().c_str());
             continue;
         }
         if (ps2::vu::branch_in_delay_slot(p.code.data(), kMask, entry)) continue;
         programs.push_back(std::move(p));
     }
+    select_unit(false);
     std::set<std::uint64_t> keys;
     for (const Program &p : programs) keys.insert(p.key);
     const std::size_t recorded = programs.size();
@@ -728,21 +804,29 @@ int main(int argc, char **argv) {
             if (keys.insert(key).second) programs.push_back(Program{key, target, programs[i].code});
         }
     }
-    std::sort(programs.begin(), programs.end(), [](const Program &a, const Program &b) { return a.key < b.key; });
+    const auto by_key = [](const Program &a, const Program &b) { return a.key < b.key; };
+    std::sort(programs.begin(), programs.end(), by_key);
+    std::sort(vu0.begin(), vu0.end(), by_key);
+    const std::size_t vu1_count = programs.size();
+    programs.insert(programs.end(), std::make_move_iterator(vu0.begin()), std::make_move_iterator(vu0.end()));
     fs::create_directories(out_dir);
     for (const auto &e : fs::directory_iterator(out_dir))
         if (e.path().filename().string().rfind("vu1_", 0) == 0) fs::remove(e.path());
     const std::size_t per_file = 16;
     std::vector<std::string> names;
-    for (std::size_t first = 0; first < programs.size(); first += per_file) {
+    std::size_t file = 0;
+    for (std::size_t first = 0, end; first < programs.size(); first = end) {
+        // VU0's programs start a file of their own
+        end = std::min(first < vu1_count ? vu1_count : programs.size(), first + per_file);
         std::string text = "#include \"ps2/vu_ops.hpp\"\n\nnamespace gen {\n\nusing namespace ps2;\nusing namespace ps2::vuops;\n\n";
-        for (std::size_t i = first; i < std::min(programs.size(), first + per_file); ++i) {
+        for (std::size_t i = first; i < end; ++i) {
             std::string name;
+            select_unit(programs[i].vu0);
             text += generate(programs[i], name);
             names.push_back(name);
         }
         text += "}\n";
-        std::ofstream(out_dir / std::format("vu1_{:03}.cpp", first / per_file)) << text;
+        std::ofstream(out_dir / std::format("vu1_{:03}.cpp", file++)) << text;
     }
     std::string table = "#include \"ps2/vu_ops.hpp\"\n\nnamespace gen {\n";
     for (const auto &n : names) table += std::format("void {}(ps2::Vu0Regs &r, std::uint8_t *mem);\n", n);
@@ -751,6 +835,6 @@ int main(int argc, char **argv) {
     if (programs.empty()) table += "    {0, nullptr},\n";
     table += std::format("}};\n\n}}\n\nvoid register_generated_vu() {{ ps2::vu::register_programs(gen::kVuPrograms, {}u); }}\n", programs.size());
     std::ofstream(out_dir / "vu1_table.cpp") << table;
-    std::printf("%zu VU1 programs, %zu of them jump targets\n", programs.size(), programs.size() - recorded);
+    std::printf("%zu VU1 programs, %zu of them jump targets, %zu VU0 programs\n", vu1_count, vu1_count - recorded, programs.size() - vu1_count);
     return 0;
 }

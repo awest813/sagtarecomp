@@ -15,10 +15,18 @@ const R2_ALLOWED = new Set([
   'los_santos.state',
 ]);
 
-const GZIP_ASSETS = new Map([
-  ['ps2web.wasm', { gz: '/ps2web.wasm.gz', type: 'application/wasm' }],
-  ['ps2web.data', { gz: '/ps2web.data.gz', type: 'application/octet-stream' }],
+// Staged compressed by scripts/deploy_cloudflare_free.py, the smaller Brotli files next to the gzip ones
+const PACKED_ASSETS = new Map([
+  ['ps2web.wasm', 'application/wasm'],
+  ['ps2web.data', 'application/octet-stream'],
 ]);
+const PACKINGS = [['br', '.br'], ['gzip', '.gz']];
+
+// Cloudflare rewrites Accept-Encoding on its way here and keeps what the browser sent in request.cf
+function takesBrotli(request) {
+  const accepted = (request.cf && request.cf.clientAcceptEncoding) || request.headers.get('Accept-Encoding') || '';
+  return accepted.split(',').some((part) => /^\s*br\s*(;\s*q=(?!0(\.0*)?\s*$).*)?$/i.test(part));
+}
 
 function contentTypeFor(key) {
   const dot = key.lastIndexOf('.');
@@ -34,6 +42,43 @@ function withIsolationHeaders(headers, contentType, cacheControl) {
   h.set('Accept-Ranges', 'bytes');
   if (cacheControl) h.set('Cache-Control', cacheControl);
   return h;
+}
+
+// An address with a version never changes its contents, so browsers may keep the file, and the
+// machine code they make from it, for good. Anything else is checked on every visit: a page must
+// never run with the script or the code of another build.
+function cacheControlFor(url, version) {
+  const asked = url.searchParams.get('v');
+  return asked && asked === version ? 'public, max-age=31536000, immutable' : 'no-cache';
+}
+
+// The version of the build that is online, which the deploy scripts leave next to it
+async function onlineVersion(env, url) {
+  let found = null;
+  if (env.ASSETS_R2) found = await env.ASSETS_R2.get('version.txt');
+  if (!found && env.ASSETS) {
+    const file = await env.ASSETS.fetch(new Request(new URL('/version.txt', url.origin).toString()));
+    if (file.ok) found = file;
+  }
+  return found ? (await found.text()).trim() : '';
+}
+
+// A page from before a deployment asks for code that is gone. Under the old address the new code
+// would crash it, and stay in the browser for when that build is ever put online again.
+function outdated(url, version) {
+  const asked = url.searchParams.get('v');
+  if (!asked || !version || asked === version) return null;
+  return new Response('Another version is online now. Reload the page.', { status: 409, headers: withIsolationHeaders({}, 'text/plain; charset=utf-8', 'no-store') });
+}
+
+function notModified(request, etag, headers) {
+  const known = request.headers.get('If-None-Match');
+  if (!known || !etag) return null;
+  const plain = (tag) => tag.trim().replace(/^W\//, '');
+  if (!known.split(',').some((tag) => plain(tag) === plain(etag))) return null;
+  headers.set('ETag', etag);
+  headers.delete('Content-Length');
+  return new Response(null, { status: 304, headers });
 }
 
 // null when the header should be ignored (absent, malformed or several ranges), false when it cannot be satisfied
@@ -66,7 +111,10 @@ export default {
     // Serve private compiled build artifacts from R2 when bound and present.
     if (env.ASSETS_R2 && R2_ALLOWED.has(key)) {
       const rangeHeader = request.headers.get('Range');
-      const cacheControl = key.endsWith('.html') ? 'no-cache' : 'public, max-age=3600';
+      const version = PACKED_ASSETS.has(key) && url.searchParams.has('v') ? await onlineVersion(env, url) : '';
+      const gone = outdated(url, version);
+      if (gone) return gone;
+      const cacheControl = cacheControlFor(url, version);
 
       if (method === 'HEAD') {
         const head = await env.ASSETS_R2.head(key);
@@ -98,6 +146,8 @@ export default {
         const obj = await env.ASSETS_R2.get(key);
         if (obj) {
           const headers = withIsolationHeaders({}, contentTypeFor(key), cacheControl);
+          const same = notModified(request, obj.httpEtag, headers);
+          if (same) return same;
           headers.set('Content-Length', String(obj.size));
           if (obj.httpEtag) headers.set('ETag', obj.httpEtag);
           return new Response(obj.body, { status: 200, headers });
@@ -105,17 +155,22 @@ export default {
       }
     }
 
-    // Serve pre-compressed static assets (.wasm.gz / .data.gz) under the 25 MiB Workers limit.
-    if (env.ASSETS && GZIP_ASSETS.has(key)) {
-      const info = GZIP_ASSETS.get(key);
-      const gzUrl = new URL(info.gz, url.origin);
-      const gzResp = await env.ASSETS.fetch(new Request(gzUrl.toString(), { method }));
-      if (gzResp.ok) {
-        const headers = withIsolationHeaders(gzResp.headers, info.type, 'public, max-age=3600');
-        headers.set('Content-Encoding', 'gzip');
+    // Serve pre-compressed static assets (.wasm.br / .wasm.gz) under the 25 MiB Workers limit.
+    if (env.ASSETS && PACKED_ASSETS.has(key)) {
+      const version = url.searchParams.has('v') ? await onlineVersion(env, url) : '';
+      const gone = outdated(url, version);
+      if (gone) return gone;
+      for (const [encoding, suffix] of PACKINGS) {
+        if (encoding === 'br' && !takesBrotli(request)) continue;
+        const packed = await env.ASSETS.fetch(new Request(new URL('/' + key + suffix, url.origin).toString(), { method }));
+        if (!packed.ok) continue;
+        const headers = withIsolationHeaders(packed.headers, PACKED_ASSETS.get(key), cacheControlFor(url, version));
         headers.set('Vary', 'Accept-Encoding');
-        return new Response(method === 'HEAD' ? null : gzResp.body, {
-          status: gzResp.status,
+        const same = notModified(request, packed.headers.get('ETag'), headers);
+        if (same) return same;
+        headers.set('Content-Encoding', encoding);
+        return new Response(method === 'HEAD' ? null : packed.body, {
+          status: packed.status,
           headers,
           encodeBody: 'manual',
         });

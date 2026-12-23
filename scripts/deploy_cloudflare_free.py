@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage a private compiled web build with gzip-compressed WASM/data (<25 MiB) and deploy to Cloudflare Workers (no R2 needed).
+"""Stage a private compiled web build with compressed WASM/data (<25 MiB) and deploy to Cloudflare Workers (no R2 needed).
 
 Usage:
   python scripts/deploy_cloudflare_free.py [build/web-gtasa] [--name sagtarecomp-play] [--skip-deploy]
@@ -22,6 +22,8 @@ import shutil
 import subprocess
 import sys
 
+from web_version import stamped_page, version_of
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST = os.path.join(ROOT, "dist-cf")
 
@@ -29,6 +31,26 @@ DIST = os.path.join(ROOT, "dist-cf")
 def gzip_file(src, dst):
     with open(src, "rb") as fin, gzip.open(dst, "wb", compresslevel=6) as fout:
         shutil.copyfileobj(fin, fout, 1024 * 1024)
+
+
+def brotli_file(src, dst):
+    """Little more than half of gzip's size, for a minute of work. Python has no Brotli, but Node, which wrangler needs anyway, does."""
+    script = (
+        "const fs = require('fs'), zlib = require('zlib'), c = zlib.constants, [src, dst] = process.argv.slice(1), data = fs.readFileSync(src);"
+        "const params = { [c.BROTLI_PARAM_QUALITY]: 11, [c.BROTLI_PARAM_LGWIN]: 24, [c.BROTLI_PARAM_SIZE_HINT]: data.length };"
+        "fs.writeFileSync(dst, zlib.brotliCompressSync(data, { params }));"
+    )
+    subprocess.run(["node", "-e", script, src, dst + ".part"], check=True)
+    os.replace(dst + ".part", dst)
+
+
+def packed_copy(src, suffix, pack):
+    """The compressed copy next to a build's file, made anew when the build changed."""
+    dst = src + suffix
+    if not os.path.isfile(dst) or os.path.getmtime(dst) < os.path.getmtime(src):
+        print(f"Compressing {os.path.basename(src)} -> {os.path.basename(dst)} ...", flush=True)
+        pack(src, dst)
+    return dst
 
 
 def check_executable(build_dir, allow_embedded):
@@ -51,7 +73,7 @@ def check_executable(build_dir, allow_embedded):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Stage gzipped build into dist-cf/ and deploy to Cloudflare Workers")
+    parser = argparse.ArgumentParser(description="Stage compressed build into dist-cf/ and deploy to Cloudflare Workers")
     parser.add_argument("build_dir", nargs="?", default="build/web-gtasa", help="Emscripten web build directory")
     parser.add_argument("--name", default="sagtarecomp-play", help="Worker name (default sagtarecomp-play; not sagtarecomp, which pushes to main redeploy)")
     parser.add_argument("--skip-deploy", action="store_true", help="Only stage dist-cf/ without running wrangler deploy")
@@ -70,25 +92,27 @@ def main():
     # start from an empty folder so files left by an earlier build are never deployed with this one
     shutil.rmtree(DIST, ignore_errors=True)
     os.makedirs(DIST)
-    shutil.copy2(os.path.join(build_dir, "ps2web.html"), os.path.join(DIST, "index.html"))
-    shutil.copy2(os.path.join(build_dir, "ps2web.html"), os.path.join(DIST, "ps2web.html"))
+    version = version_of(build_dir)
+    for name in ("index.html", "ps2web.html"):
+        with open(os.path.join(DIST, name), "wb") as f:
+            f.write(stamped_page(build_dir, version))
+    # worker/index.js gives the game's code only to pages of this version
+    with open(os.path.join(DIST, "version.txt"), "w", encoding="ascii") as f:
+        f.write(version)
+    print(f"  version {version}")
     shutil.copy2(os.path.join(build_dir, "ps2web.js"), os.path.join(DIST, "ps2web.js"))
     shutil.copy2(os.path.join(ROOT, "public", "_headers"), os.path.join(DIST, "_headers"))
 
     for name in ("ps2web.wasm", "ps2web.data"):
-        src = os.path.join(build_dir, name)
-        gz_src = src + ".gz"
-        dst = os.path.join(DIST, name + ".gz")
-        if os.path.isfile(gz_src) and os.path.getmtime(gz_src) >= os.path.getmtime(src):
-            shutil.copy2(gz_src, dst)
-        else:
-            print(f"Compressing {name} -> {name}.gz ...")
-            gzip_file(src, dst)
-        mb = os.path.getsize(dst) / (1024 * 1024)
-        print(f"  staged {name}.gz: {mb:.2f} MB")
-        if mb >= 25.0:
-            print(f"ERROR: {name}.gz is {mb:.2f} MB (>= 25 MiB Cloudflare Static Assets limit)", file=sys.stderr)
-            sys.exit(1)
+        # nearly every browser takes the Brotli copy; the gzip one is for the rest
+        for suffix, pack in ((".br", brotli_file), (".gz", gzip_file)):
+            packed = packed_copy(os.path.join(build_dir, name), suffix, pack)
+            shutil.copy2(packed, os.path.join(DIST, name + suffix))
+            mb = os.path.getsize(packed) / (1024 * 1024)
+            print(f"  staged {name}{suffix}: {mb:.2f} MB")
+            if mb >= 25.0:
+                print(f"ERROR: {name}{suffix} is {mb:.2f} MB (>= 25 MiB Cloudflare Static Assets limit)", file=sys.stderr)
+                sys.exit(1)
 
     cfg = {
         "name": args.name,

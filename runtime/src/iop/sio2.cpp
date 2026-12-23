@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <vector>
 
@@ -53,7 +54,7 @@ struct Card {
     std::size_t address = 0;
     std::uint8_t term = 0x55;
     bool dirty = false;
-    std::uint32_t quiet = 0;
+    std::uint32_t quiet = 0, wait = 50;
 };
 
 std::uint32_t g_send3[16];
@@ -330,17 +331,26 @@ void reset() {
     load_card();
 }
 
-void flush_cards() {
+void flush_cards(bool now) {
     Card &c = g_card;
-    if (!c.dirty || ++c.quiet < 50) return;
-    c.dirty = false;
-    std::ofstream out(g_options.memcard_path, std::ios::binary | std::ios::trunc);
+    if (!c.dirty || (++c.quiet < c.wait && !now)) return;
+    // Written beside the card and then moved over it, so that stopping halfway cannot leave a damaged card
+    const std::string beside = g_options.memcard_path + ".new";
+    std::ofstream out(beside, std::ios::binary | std::ios::trunc);
     if (out) out.write(reinterpret_cast<const char *>(c.data.data()), static_cast<std::streamsize>(c.data.size()));
-    if (!out) {
-        std::fprintf(stderr, "[mc] cannot write %s\n", g_options.memcard_path.c_str());
+    out.close();
+    std::error_code error;
+    if (out) std::filesystem::rename(beside, g_options.memcard_path, error);
+    if (!out || error) {
+        std::filesystem::remove(beside, error);
+        std::fprintf(stderr, "[mc] cannot write %s, will try again\n", g_options.memcard_path.c_str());
+        // Another program may only be holding the file for a moment, a scanner or a backup
+        c.quiet = 0;
+        c.wait = 500;
         return;
     }
-    out.close();
+    c.dirty = false;
+    c.wait = 50;
     if (g_options.on_memcard_saved) g_options.on_memcard_saved();
 }
 
@@ -442,6 +452,10 @@ void state(ps2::state::Stream &s) {
     s.pod(g_dma);
     s.size(g_card.address);
     s.pod(g_card.term);
+    // The card may have been written since the state was saved, while the guest still holds its old directory
+    // and would write over newer saves. The guest's driver takes a card that no longer answers with the byte it
+    // set (0x55 or 0x5A) for one that was just put in, and reads everything again.
+    if (s.loading()) g_card.term = 0x66;
 }
 
 }

@@ -41,6 +41,11 @@ def main() -> int:
     elf_args = chosen.stdout.split("\n")[:2]
     if chosen.returncode != 0 or len(elf_args) != 2:
         return 1
+    units = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "web_units.py"), str(gen_dir)], capture_output=True, text=True)
+    sys.stderr.write(units.stderr)
+    if units.returncode != 0:
+        return 1
+    gen_dir = units.stdout.strip()
     boot_txt = out / "boot.txt"
     boot_txt.write_text(boot + "\n", encoding="utf-8", newline="\n")
 

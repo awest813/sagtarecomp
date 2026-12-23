@@ -19,6 +19,7 @@ void set_axis(int pad, int axis, std::uint8_t value);
 void set_pressure(int pad, int button, std::uint8_t value);
 void set_connected(int pad, bool connected);
 std::uint16_t rumble(int pad);
-void flush_cards();
+// Writes the memory card to its file once the game has left it alone for a second, or at once
+void flush_cards(bool now = false);
 
 }

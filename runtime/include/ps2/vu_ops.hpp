@@ -3,6 +3,7 @@
 #include "cpu.hpp"
 #include "fpu.hpp"
 #include "vu.hpp"
+#include "vu_exact.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -27,6 +28,10 @@ struct Program {
 };
 
 void register_programs(const Program *programs, std::uint32_t count);
+
+// VU0's programs are recorded and compiled next to VU1's, with this mixed into
+// their keys, but round as its interpreter does: the game reads their results.
+inline constexpr std::uint64_t kVu0Key = 0x5655304D6963726Full;
 
 inline std::uint32_t lower_major(std::uint32_t lo) { return lo >> 25; }
 // Flag reads bypass the one-instruction VI delay seen by branch operands.
@@ -414,17 +419,14 @@ PS2_VU_INLINE v4u vsub(v4u a, v4u b) { return vsubn(vfix(a), vfix(b)); }
 PS2_VU_INLINE v4u vmul(v4u a, v4u b) { return vmuln(vfix(a), vfix(b)); }
 PS2_VU_INLINE v4u vmadd(v4u acc, v4u a, v4u b) { return vmaddn(vfix(acc), vfix(a), vfix(b)); }
 PS2_VU_INLINE v4u vmsub(v4u acc, v4u a, v4u b) { return vmsubn(vfix(acc), vfix(a), vfix(b)); }
-PS2_VU_INLINE v4i vkey(v4u x) {
-    const v4i m = (v4i)(x & 0x7FFFFFFFu) & ((v4i)(x & 0x7F800000u) != 0);
-    const v4i neg = (v4i)x >> 31;
-    return (m ^ neg) - neg;
-}
+// fp::order of every lane
+PS2_VU_INLINE v4i vorder(v4u x) { return (v4i)(x ^ ((v4u)((v4i)x >> 31) >> 1)); }
 PS2_VU_INLINE v4u vmax(v4u a, v4u b) {
-    const v4u ge = (v4u)(vkey(a) >= vkey(b));
+    const v4u ge = (v4u)(vorder(a) >= vorder(b));
     return (a & ge) | (b & ~ge);
 }
 PS2_VU_INLINE v4u vmin(v4u a, v4u b) {
-    const v4u le = (v4u)(vkey(a) <= vkey(b));
+    const v4u le = (v4u)(vorder(a) <= vorder(b));
     return (a & le) | (b & ~le);
 }
 PS2_VU_INLINE v4u vabs(v4u a) { return a & 0x7FFFFFFFu; }
@@ -449,32 +451,8 @@ PS2_VU_INLINE v4u vitof(v4u x, int fraction) {
 }
 
 PS2_VU_INLINE void flags(Vu0Regs &r, const Reg128 &v, unsigned dest) {
-    std::uint32_t mac = 0;
-    const std::uint32_t x0 = v.w[0], x1 = v.w[1], x2 = v.w[2], x3 = v.w[3];
-    if (dest & 8u) {
-        mac |= (!(x0 & 0x7F800000u)) ? 0x0008u : 0u;
-        mac |= (x0 & 0x80000000u) >> 24;
-        mac |= ((x0 & 0x7FFFFFFFu) == 0x7FFFFFFFu) ? 0x8000u : 0u;
-    }
-    if (dest & 4u) {
-        mac |= (!(x1 & 0x7F800000u)) ? 0x0004u : 0u;
-        mac |= (x1 & 0x80000000u) >> 25;
-        mac |= ((x1 & 0x7FFFFFFFu) == 0x7FFFFFFFu) ? 0x4000u : 0u;
-    }
-    if (dest & 2u) {
-        mac |= (!(x2 & 0x7F800000u)) ? 0x0002u : 0u;
-        mac |= (x2 & 0x80000000u) >> 26;
-        mac |= ((x2 & 0x7FFFFFFFu) == 0x7FFFFFFFu) ? 0x2000u : 0u;
-    }
-    if (dest & 1u) {
-        mac |= (!(x3 & 0x7F800000u)) ? 0x0001u : 0u;
-        mac |= (x3 & 0x80000000u) >> 27;
-        mac |= ((x3 & 0x7FFFFFFFu) == 0x7FFFFFFFu) ? 0x1000u : 0u;
-    }
-    r.mac = mac;
-    std::uint32_t status = (r.status & 0xFF0u) | ((mac & 0x000Fu) ? 1u : 0u) | ((mac & 0x00F0u) ? 2u : 0u) | ((mac & 0x0F00u) ? 4u : 0u) | ((mac & 0xF000u) ? 8u : 0u);
-    status |= (status & 0xFu) << 6;
-    r.status = (status & ~0x30u) | (r.status & 0x30u);
+    r.mac = fp4::mac_flags(vload(v), dest);
+    r.status = fp4::status_flags(r.status, r.mac);
 }
 
 PS2_VU_INLINE std::uint32_t clip_value(const Vu0Regs &r, const Reg128 &s, std::uint32_t w) {
@@ -566,16 +544,28 @@ struct FlagPipe {
     // three instructions after a pair of CLIPs, with an MTIR between that
     // waits one or two cycles for its operand; Metal Gear Solid 2 and 3 read
     // them four to six instructions after three CLIPs in a row, with no wait.
+    // The value read is the one that landed last, not the newest in program
+    // order: FCSET lands at once (its entry is dated four cycles back), so a
+    // CLIP issued just before it lands after it, as Guitar Hero II's clipper
+    // needs. Same fix as ps2-web-recomp 54a9f77.
     PS2_VU_INLINE std::uint32_t clip() const {
+        std::uint32_t value = clip_v[(ch - 8) & 7u], latest = 0;
+        bool found = false;
         for (unsigned k = 1; k <= 8; ++k) {
             const unsigned i = (ch - k) & 7u;
-            if (clip_ts[i] + 4u <= now()) return clip_v[i];
+            const std::uint32_t at = clip_ts[i] + 4u;
+            if (at <= now() && (!found || at > latest)) {
+                found = true;
+                latest = at;
+                value = clip_v[i];
+            }
         }
-        return clip_v[(ch - 8) & 7u];
+        return value;
     }
 };
 
 PS2_VU_INLINE std::uint8_t *qword(std::uint8_t *mem, std::uint32_t index) { return mem + (index & 1023u) * 16u; }
+PS2_VU_INLINE std::uint8_t *qword0(std::uint8_t *mem, std::uint32_t index) { return mem + (index & 255u) * 16u; }
 PS2_VU_INLINE void set_vi(Vu0Regs &r, unsigned i, std::uint32_t v) {
     if (i) r.vi[i] = static_cast<std::uint16_t>(v);
 }

@@ -35,6 +35,7 @@ struct Envelope {
     std::int32_t level = 0;
 
     void step(int rate, bool decrease, bool exponential) {
+        if (rate == 0x7F) return; // stands still
         const int shift = rate >> 2;
         int cycles = 1 << std::max(0, shift - 11);
         if (exponential && !decrease && level > 0x6000) cycles *= 4;
@@ -73,6 +74,7 @@ struct Core {
     unsigned input_read = 0, input_count = 0;
     std::deque<Transfer> transfers;
     std::uint16_t regs[0x200] = {};
+    std::uint16_t coef[10] = {};
 };
 
 std::vector<std::uint16_t> g_ram(kRamWords);
@@ -80,6 +82,7 @@ Core g_cores[2];
 std::uint32_t g_statx_settling[2] = {};
 bool g_block_end[2][24][2];
 std::int16_t g_prev[2][24][3] = {};
+// The console's analog output passes no direct current
 struct DcBlocker {
     float x1[2] = {}, y1[2] = {};
     void clear() { x1[0] = x1[1] = y1[0] = y1[1] = 0.0f; }
@@ -88,23 +91,9 @@ struct DcBlocker {
         const float y = x - x1[ch] + 0.9985f * y1[ch];
         x1[ch] = x;
         y1[ch] = y;
-        return static_cast<std::int32_t>(y);
+        return static_cast<std::int32_t>(std::lrintf(y));
     }
 } g_dc;
-
-std::int16_t soft_clip16(std::int32_t v) {
-    constexpr std::int32_t kKnee = 28672;
-    constexpr std::int32_t kHead = 32767 - kKnee;
-    if (v > kKnee) {
-        const std::int32_t ex = v - kKnee;
-        return static_cast<std::int16_t>(kKnee + (ex * kHead) / (ex + kHead));
-    }
-    if (v < -kKnee) {
-        const std::int32_t ex = -v - kKnee;
-        return static_cast<std::int16_t>(-(kKnee + (ex * kHead) / (ex + kHead)));
-    }
-    return static_cast<std::int16_t>(v);
-}
 
 bool *block_end(const Voice &v) {
     const int c = &v >= g_cores[1].voices ? 1 : 0;
@@ -116,26 +105,30 @@ std::int16_t *prev_samples(const Voice &v) {
     return g_prev[c][&v - g_cores[c].voices];
 }
 
-// 4-point PS2 SPU2 Gaussian interpolation table (256 sub-sample phases, unit DC gain).
+// The interpolation table of the SPU ROM: 512 steps of one bell curve, read at
+// four places 256 steps apart. This formula gives the ROM's own numbers (-1 in
+// the outermost 16 steps, 0x59B3 at the peak).
 struct GaussTable {
     std::int32_t w[256][4];
     GaussTable() {
-        constexpr double sigma = 0.62;
+        constexpr double pi = 3.14159265358979323846;
+        double t[512], sum = 0.0;
+        for (int n = 0; n < 512; ++n) {
+            const double k = 0.5 + n;
+            const double window = (std::cos(pi * k * 2.0 / 1023.0) - 1.0) * 0.50 + (std::cos(pi * k * 4.0 / 1023.0) - 1.0) * 0.08 + 1.0;
+            sum += t[511 - n] = std::sin(pi * k * 2.048 / 1024.0) * window / k;
+        }
+        for (double &v : t) v *= 0x7F80 * 128 / sum;
+        std::int32_t rom[512];
+        for (int p = 0; p < 128; ++p) {
+            const double off = (t[p] + t[p + 256] + t[511 - p] + t[255 - p] - 0x7F80) / 4.0;
+            for (const int i : {p, p + 256, 511 - p, 255 - p}) rom[i] = static_cast<std::int32_t>(std::lround(t[i] - off));
+        }
         for (int i = 0; i < 256; ++i) {
-            const double f = static_cast<double>(i) / 256.0;
-            double k[4];
-            double sum = 0.0;
-            for (int j = 0; j < 4; ++j) {
-                const double d = static_cast<double>(j - 1) - f;
-                k[j] = std::exp(-0.5 * (d * d) / (sigma * sigma));
-                sum += k[j];
-            }
-            std::int32_t acc = 0;
-            for (int j = 0; j < 4; ++j) {
-                w[i][j] = static_cast<std::int32_t>(std::lround((k[j] / sum) * 32768.0));
-                acc += w[i][j];
-            }
-            w[i][1] += 32768 - acc;
+            w[i][0] = rom[255 - i];
+            w[i][1] = rom[511 - i];
+            w[i][2] = rom[256 + i];
+            w[i][3] = rom[i];
         }
     }
 };
@@ -145,50 +138,113 @@ const GaussTable &gauss() {
     return table;
 }
 
-// Lightweight 24 kHz stereo Schroeder/Freeverb engine driven by PS2 SPU2 ATTR.reverb, VMIXEL/R, and EVOL.
-struct ReverbCore {
-    static constexpr int kCombs = 4, kAllpass = 2;
-    static constexpr int kCombLen[2][kCombs] = {{557, 593, 641, 677}, {571, 607, 653, 691}};
-    static constexpr int kApLen[2][kAllpass] = {{113, 173}, {127, 181}};
-    std::int32_t comb[2][kCombs][700] = {};
-    std::int32_t lp[2][kCombs] = {};
-    int comb_pos[2][kCombs] = {};
-    std::int32_t ap[2][kAllpass][200] = {};
-    int ap_pos[2][kAllpass] = {};
-    std::int32_t last_out[2] = {};
+// The order of the reverb coefficients in the registers (0x774 for core 0)
+enum Coef { kIir, kComb1, kComb2, kComb3, kComb4, kWall, kApf1, kApf2, kInL, kInR };
 
-    void clear() { *this = ReverbCore{}; }
+// The low pass between the 48 kHz of the mix and the 24 kHz of the reverb: the
+// taps not listed are 0, besides the middle one.
+constexpr int kFirTaps = 39;
+constexpr std::int32_t kFirMiddle = 0x4000;
+constexpr std::int32_t kFir[kFirTaps / 2 + 1] = {-0x1, 0x2, -0xA, 0x23, -0x67, 0x10A, -0x268, 0x534, -0xB90, 0x2806,
+                                                 0x2806, -0xB90, 0x534, -0x268, 0x10A, -0x67, 0x23, -0xA, 0x2, -0x1};
 
-    void step24k(std::int32_t in_l, std::int32_t in_r, std::int32_t &out_l, std::int32_t &out_r) {
-        const std::int32_t in[2] = {std::clamp(in_l, -32768, 32767) >> 2, std::clamp(in_r, -32768, 32767) >> 2};
-        std::int32_t res[2] = {};
-        for (int ch = 0; ch < 2; ++ch) {
-            std::int32_t acc = 0;
-            for (int i = 0; i < kCombs; ++i) {
-                int &p = comb_pos[ch][i];
-                const std::int32_t y = comb[ch][i][p];
-                lp[ch][i] = (y * 3 + lp[ch][i]) >> 2; // gentle HF damping
-                comb[ch][i][p] = std::clamp(in[ch] + ((lp[ch][i] * 25200) >> 15), -32768, 32767);
-                if (++p >= kCombLen[ch][i]) p = 0;
-                acc += y;
-            }
-            std::int32_t s = acc >> 1;
-            for (int i = 0; i < kAllpass; ++i) {
-                int &p = ap_pos[ch][i];
-                const std::int32_t buf = ap[ch][i][p];
-                const std::int32_t next = std::clamp(s + (buf >> 1), -32768, 32767);
-                ap[ch][i][p] = next;
-                s = buf - (next >> 1);
-                if (++p >= kApLen[ch][i]) p = 0;
-            }
-            res[ch] = std::clamp(s, -32768, 32767);
+// The reverb unit: a work area in SPU RAM (ESA to EEA) moves along one sample
+// for each pair it makes, left on even and right on odd samples. The registers
+// name places in it: where the reflections of the same and the other side are
+// kept and read back, four comb taps and two all-pass filters.
+struct Reverb {
+    static constexpr unsigned kHistory = 64;
+    // Every sample is kept twice, so that the filters read one run of them
+    std::int16_t in[2][kHistory * 2] = {}, out[2][kHistory * 2] = {};
+    unsigned at = 0;
+    std::uint32_t area = 0, position = 0, quiet = 0;
+
+    static void put(std::int16_t *history, unsigned at, std::int32_t v) {
+        history[at] = history[at + kHistory] = static_cast<std::int16_t>(std::clamp(v, -32768, 32767));
+    }
+
+    static std::int32_t filter(const std::int16_t *newest) {
+        const std::int16_t *oldest = newest - (kFirTaps - 1);
+        std::int32_t sum = oldest[kFirTaps / 2] * kFirMiddle;
+        for (int i = 0; i <= kFirTaps / 2; ++i) sum += oldest[2 * i] * kFir[i];
+        return sum;
+    }
+
+    void step(const Core &k, std::int32_t (&wet)[2]) {
+        const auto reg = [&k](std::uint32_t off) { return ((k.regs[off >> 1] & 0xFu) << 16) | k.regs[(off >> 1) + 1]; };
+        const std::uint32_t begin = reg(0x2E0), end = ((k.regs[0x33C >> 1] & 0xFu) << 16) | 0xFFFFu;
+        if (begin != area) {
+            area = begin;
+            position = 0;
         }
-        out_l = res[0];
-        out_r = res[1];
+        const std::uint32_t size = end > begin ? end - begin + 1 : 1;
+        // Many games set the unit up and send it nothing: once all of the area
+        // has died away to rounding errors there is nothing to work out
+        const bool fed = wet[0] || wet[1];
+        if (!fed && quiet > 2 * (size + kHistory)) return;
+        const auto cell = [&](std::uint32_t offset) -> std::uint16_t & { return g_ram[begin + (position + offset) % size]; };
+        const auto load = [&](std::uint32_t offset) { return static_cast<std::int32_t>(static_cast<std::int16_t>(cell(offset))); };
+        const auto mul = [&k](Coef c, std::int32_t v) {
+            return static_cast<std::int32_t>(static_cast<std::int64_t>(v) * static_cast<std::int16_t>(k.coef[c]) >> 15);
+        };
+
+        const unsigned side = at & 1u, now = at + kHistory;
+        for (int s = 0; s < 2; ++s) put(in[s], at, wet[s]);
+        // The registers come in pairs, left first
+        const auto place = [&](std::uint32_t off) { return reg(off + 4 * side); };
+        const std::uint32_t same = place(0x2EC), other = place(0x30C);
+        const std::uint32_t other_from = reg(side ? 0x324u : 0x328u);
+        const std::uint32_t apf1 = place(0x32C), apf2 = place(0x334);
+        const std::uint32_t before1 = apf1 + size - reg(0x2E4) % size, before2 = apf2 + size - reg(0x2E8) % size;
+
+        const std::int32_t input = mul(side ? kInR : kInL, filter(&in[side][now]) >> 15);
+        const std::int32_t same_last = load(same + size - 1), other_last = load(other + size - 1);
+        const std::int32_t same_new = same_last + mul(kIir, input + mul(kWall, load(place(0x304))) - same_last);
+        const std::int32_t other_new = other_last + mul(kIir, input + mul(kWall, load(other_from)) - other_last);
+        std::int32_t sum = mul(kComb1, load(place(0x2F4))) + mul(kComb2, load(place(0x2FC))) + mul(kComb3, load(place(0x314))) + mul(kComb4, load(place(0x31C)));
+        const std::int32_t held1 = load(before1), held2 = load(before2);
+        const std::int32_t pass1 = sum - mul(kApf1, held1);
+        sum = held1 + mul(kApf1, pass1);
+        const std::int32_t pass2 = sum - mul(kApf2, held2);
+        sum = held2 + mul(kApf2, pass2);
+        if (k.attr & 0x80u) {
+            const auto store = [&](std::uint32_t offset, std::int32_t v) { cell(offset) = static_cast<std::uint16_t>(std::clamp(v, -32768, 32767)); };
+            store(same, same_new);
+            store(other, other_new);
+            store(apf1, pass1);
+            store(apf2, pass2);
+        }
+        const auto faint = [](std::int32_t v) { return v >= -4 && v <= 4; };
+        quiet = !fed && faint(same_new) && faint(other_new) && faint(pass1) && faint(pass2) ? quiet + 1 : 0;
+        // Each side has every other sample; the filter fills in the rest, at half the level
+        put(out[side], at, sum);
+        put(out[side ^ 1u], at, 0);
+        for (int s = 0; s < 2; ++s) wet[s] = std::clamp(filter(&out[s][now]) >> 14, -32768, 32767);
+        if (side) position = (position + 1) % size;
+        at = (at + 1) % kHistory;
     }
 };
 
-ReverbCore g_reverb[2];
+// The noise a voice can play instead of its samples: one generator per core,
+// its clock in ATTR.
+struct Noise {
+    std::int32_t timer = 0;
+    std::uint16_t level = 1;
+
+    std::int16_t step(std::uint32_t clock) {
+        const std::int32_t period = 0x20000 >> (clock >> 2);
+        timer -= static_cast<std::int32_t>(4 + (clock & 3u));
+        while (timer < 0) {
+            const unsigned parity = (level >> 15 ^ level >> 12 ^ level >> 11 ^ level >> 10 ^ 1u) & 1u;
+            level = static_cast<std::uint16_t>(level << 1 | parity);
+            timer += period;
+        }
+        return static_cast<std::int16_t>(level);
+    }
+};
+
+Noise g_noise[2];
+Reverb g_reverb[2];
 std::uint16_t g_spdif_out = 0, g_spdif_mode = 0, g_spdif_media = 0;
 std::vector<std::int16_t> g_audio;
 bool g_record = false;
@@ -283,7 +339,8 @@ std::int32_t volume(std::uint16_t reg, Envelope &e) {
 
 std::int16_t clamp16(std::int32_t v) { return static_cast<std::int16_t>(std::clamp(v, -32768, 32767)); }
 
-void render_voice(Voice &v, std::int32_t (*dry)[2], std::int32_t (*wet)[2], bool dry_l, bool dry_r, bool wet_l, bool wet_r, std::int16_t *raw) {
+void render_voice(Voice &v, std::int32_t (*dry)[2], std::int32_t (*wet)[2], bool dry_l, bool dry_r, bool wet_l, bool wet_r, const std::int16_t *pitch_from, const std::int16_t *noise,
+                  std::int16_t *raw) {
     if (v.key_on) key_on(v);
     const std::uint32_t step = std::min<std::uint32_t>(v.pitch, 0x3FFFu);
     const bool sweep_l = v.voll & 0x8000u, sweep_r = v.volr & 0x8000u;
@@ -298,8 +355,9 @@ void render_voice(Voice &v, std::int32_t (*dry)[2], std::int32_t (*wet)[2], bool
         const std::int32_t s1 = v.buffer[index];
         const std::int32_t s2 = v.buffer[index + 1];
         const std::int32_t s3 = v.buffer[index + 2];
-        const std::int32_t sample = (s0 * g[phase][0] + s1 * g[phase][1] + s2 * g[phase][2] + s3 * g[phase][3]) >> 15;
-        position += step;
+        const std::int32_t sample = noise ? noise[n] : (s0 * g[phase][0] + s1 * g[phase][1] + s2 * g[phase][2] + s3 * g[phase][3]) >> 15;
+        // Pitch modulation: the voice before bends this one's pitch by up to an octave
+        position += pitch_from ? std::min<std::uint32_t>(static_cast<std::uint32_t>(v.pitch * (pitch_from[n] + 0x8000)) >> 15, 0x3FFFu) : step;
         while ((position >> 12) >= 28) {
             position -= 28u << 12;
             prev[0] = v.buffer[25];
@@ -356,16 +414,25 @@ void feed_input(int core) {
 
 void render_input(int core, std::int32_t &left, std::int32_t &right, std::int16_t &raw_l, std::int16_t &raw_r) {
     Core &k = g_cores[core];
+    left = right = 0;
     if (!k.input_count) return;
     const unsigned slot = k.input_read;
     check_irq(kInputBase[core] + slot, 1);
     raw_l = k.input[slot][0];
     raw_r = k.input[slot][1];
-    left += k.input[slot][0] * static_cast<std::int16_t>(k.bvol[0]) >> 15;
-    right += k.input[slot][1] * static_cast<std::int16_t>(k.bvol[1]) >> 15;
+    left = k.input[slot][0] * static_cast<std::int16_t>(k.bvol[0]) >> 15;
+    right = k.input[slot][1] * static_cast<std::int16_t>(k.bvol[1]) >> 15;
     k.input_read = (k.input_read + 1) % kInputFrames;
     --k.input_count;
 }
+
+// MMIX: what a core mixes, each source with a dry and a reverb gate per side.
+// Core 1's external source is the output of core 0; core 0 has none.
+enum MixGate : std::uint32_t {
+    kExtWetR = 1u << 0, kExtWetL = 1u << 1, kExtDryR = 1u << 2, kExtDryL = 1u << 3,
+    kInWetR = 1u << 4, kInWetL = 1u << 5, kInDryR = 1u << 6, kInDryL = 1u << 7,
+    kVoiceWetR = 1u << 8, kVoiceWetL = 1u << 9, kVoiceDryR = 1u << 10, kVoiceDryL = 1u << 11,
+};
 
 std::int32_t master(std::uint16_t reg) { return reg & 0x8000u ? 0x7FFF : static_cast<std::int16_t>(reg << 1); }
 
@@ -388,11 +455,11 @@ void tick() {
     static const bool count = std::getenv("PS2_SPU2_COUNT") != nullptr;
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
     static const char *const mute = std::getenv("PS2_SPU2_MUTE");
-    static const bool mute_music = mute && std::strcmp(mute, "music") == 0, mute_voices = mute && std::strcmp(mute, "voices") == 0;
+    static const bool mute_music = mute && std::strcmp(mute, "music") == 0, mute_voices = mute && std::strcmp(mute, "voices") == 0,
+                      mute_reverb = mute && std::strcmp(mute, "reverb") == 0;
     static const bool levels = std::getenv("PS2_SPU2_LEVELS") != nullptr;
     static double voice_energy = 0, music_energy = 0;
     static std::uint64_t level_samples = 0;
-    std::int32_t voices[2][kBatch][2] = {};
     for (int c = 0; c < 2; ++c) {
         Core &k = g_cores[c];
         const std::uint32_t vmixl = k.regs[0x188 >> 1] | (static_cast<std::uint32_t>(k.regs[0x18A >> 1]) << 16);
@@ -400,10 +467,18 @@ void tick() {
         const std::uint32_t vmixr = k.regs[0x190 >> 1] | (static_cast<std::uint32_t>(k.regs[0x192 >> 1]) << 16);
         const std::uint32_t vmixer = k.regs[0x194 >> 1] | (static_cast<std::uint32_t>(k.regs[0x196 >> 1]) << 16);
         const bool masks_active = (vmixl | vmixr | vmixel | vmixer) != 0;
-        const bool reverb_on = (k.attr & 0x80u) != 0 && (k.evol[0] != 0 || k.evol[1] != 0);
+        // A core nobody has set up mixes everything, dry
+        const std::uint32_t mmix = masks_active || k.regs[0x198 >> 1] ? k.regs[0x198 >> 1] : (c ? 0xFFCu : 0xFF0u);
+        const bool reverb_on = (k.attr & 0x80u) != 0 || k.evol[0] != 0 || k.evol[1] != 0;
+        const std::uint32_t modulated = (k.regs[0x180 >> 1] | static_cast<std::uint32_t>(k.regs[0x182 >> 1]) << 16) & 0xFFFFFEu;
+        const std::uint32_t noisy = (k.regs[0x184 >> 1] | static_cast<std::uint32_t>(k.regs[0x186 >> 1]) << 16) & 0xFFFFFFu;
+        std::int16_t noise[kBatch], outs[2][kBatch];
+        for (std::int16_t &v : noise) v = g_noise[c].step(k.attr >> 8 & 0x3Fu);
         std::int32_t wet_in[kBatch][2] = {};
         for (int i = 0; i < 24; ++i) {
             Voice &v = k.voices[i];
+            const bool modulates = modulated >> i & 2u;
+            if (modulates) std::fill(outs[i & 1], outs[i & 1] + kBatch, std::int16_t{0});
             if (!v.key_on && v.phase == kOff) continue;
             if (count) {
                 ++active;
@@ -414,70 +489,67 @@ void tick() {
             const bool dr = !masks_active || (vmixr & bit) != 0;
             const bool wl = reverb_on && (vmixel & bit) != 0;
             const bool wr = reverb_on && (vmixer & bit) != 0;
-            render_voice(v, sum[c], wet_in, dl, dr, wl, wr, i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr);
+            std::int16_t *const ring = i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr;
+            render_voice(v, sum[c], wet_in, dl, dr, wl, wr, modulated & bit ? outs[(i & 1) ^ 1] : nullptr, noisy & bit ? noise : nullptr,
+                         modulates ? outs[i & 1] : ring);
+            if (modulates && ring) std::copy(outs[i & 1], outs[i & 1] + kBatch, ring);
         }
+        std::int32_t input[kBatch][2] = {}, ext[kBatch][2] = {};
+        std::int16_t unused[2];
+        const std::int32_t avol[2] = {static_cast<std::int16_t>(k.avol[0]), static_cast<std::int16_t>(k.avol[1])};
         for (unsigned n = 0; n < kBatch; ++n) {
-            rings[c][4][n] = clamp16(sum[c][n][0]);
-            rings[c][5][n] = clamp16(sum[c][n][1]);
-        }
-        if (reverb_on) {
-            const std::int32_t evl = static_cast<std::int16_t>(k.evol[0]);
-            const std::int32_t evr = static_cast<std::int16_t>(k.evol[1]);
-            for (unsigned n = 0; n < kBatch; n += 2) {
-                std::int32_t rl = 0, rr = 0;
-                g_reverb[c].step24k((wet_in[n][0] + wet_in[n + 1][0]) >> 1, (wet_in[n][1] + wet_in[n + 1][1]) >> 1, rl, rr);
-                const std::int32_t mid_l = (g_reverb[c].last_out[0] + rl) >> 1;
-                const std::int32_t mid_r = (g_reverb[c].last_out[1] + rr) >> 1;
-                g_reverb[c].last_out[0] = rl;
-                g_reverb[c].last_out[1] = rr;
-                const std::int32_t wl0 = (mid_l * evl) >> 15, wr0 = (mid_r * evr) >> 15;
-                const std::int32_t wl1 = (rl * evl) >> 15, wr1 = (rr * evr) >> 15;
-                rings[c][6][n] = clamp16(wl0);
-                rings[c][7][n] = clamp16(wr0);
-                rings[c][6][n + 1] = clamp16(wl1);
-                rings[c][7][n + 1] = clamp16(wr1);
-                sum[c][n][0] += wl0;
-                sum[c][n][1] += wr0;
-                sum[c][n + 1][0] += wl1;
-                sum[c][n + 1][1] += wr1;
+            // The voices together have 16 bits, before any volume of the core
+            for (int s = 0; s < 2; ++s) {
+                sum[c][n][s] = rings[c][4 + s][n] = clamp16(sum[c][n][s]);
+                wet_in[n][s] = clamp16(wet_in[n][s]);
+            }
+            render_input(c, input[n][0], input[n][1], c ? unused[0] : rings[0][0][n], c ? unused[1] : rings[0][1][n]);
+            // The mute settings are for listening to one source: a muted one is silent in the reverb too
+            for (int s = 0; s < 2; ++s) {
+                if (mute_music) input[n][s] = 0;
+                if (mute_voices) sum[c][n][s] = wet_in[n][s] = 0;
+                if (c) ext[n][s] = rings[1][s][n] * avol[s] >> 15;
+                if (!(mmix & (s ? kVoiceDryR : kVoiceDryL))) sum[c][n][s] = 0;
+                if (!(mmix & (s ? kVoiceWetR : kVoiceWetL))) wet_in[n][s] = 0;
+                if (mmix & (s ? kInWetR : kInWetL)) wet_in[n][s] += input[n][s];
+                if (mmix & (s ? kExtWetR : kExtWetL)) wet_in[n][s] += ext[n][s];
             }
         }
-        std::memcpy(voices[c], sum[c], sizeof voices[c]);
-        std::int16_t unused[2];
-        for (unsigned n = 0; n < kBatch; ++n)
-            render_input(c, sum[c][n][0], sum[c][n][1], c ? unused[0] : rings[0][0][n], c ? unused[1] : rings[0][1][n]);
+        if (reverb_on) {
+            for (unsigned n = 0; n < kBatch; ++n) {
+                g_reverb[c].step(k, wet_in[n]);
+                for (int s = 0; s < 2; ++s) {
+                    const std::int32_t wet = wet_in[n][s] * static_cast<std::int16_t>(k.evol[s]) >> 15;
+                    rings[c][6 + s][n] = clamp16(wet);
+                    if (!mute_reverb) sum[c][n][s] += wet;
+                }
+            }
+        }
         for (unsigned n = 0; n < kBatch; ++n)
             for (int s = 0; s < 2; ++s) {
-                const std::int32_t music = sum[c][n][s] - voices[c][n][s], scale = master(g_cores[c].mvol[s]);
+                const std::int32_t scale = master(k.mvol[s]), music = mmix & (s ? kInDryR : kInDryL) ? input[n][s] : 0;
                 if (levels) {
-                    const double v = static_cast<double>(voices[c][n][s] * scale >> 15), m = static_cast<double>(music * scale >> 15);
+                    const double v = static_cast<double>(sum[c][n][s]) * scale / 32768.0, m = static_cast<double>(music) * scale / 32768.0;
                     voice_energy += v * v;
                     music_energy += m * m;
                 }
-                if (mute_music) sum[c][n][s] = voices[c][n][s];
-                else if (mute_voices) sum[c][n][s] = music;
+                std::int32_t &mix = sum[c][n][s];
+                mix += music;
+                if (mmix & (s ? kExtDryR : kExtDryL)) mix += ext[n][s];
+                mix = static_cast<std::int32_t>(static_cast<std::int64_t>(mix) * scale >> 15);
+                if (!c) rings[1][s][n] = clamp16(mix);
             }
     }
     if (levels && (level_samples += kBatch) >= 48000u * 2u) {
-        std::fprintf(stderr, "[spu2] levels: voices %.0f, music %.0f, mvol core0 %04X/%04X core1 %04X/%04X\n", std::sqrt(voice_energy / static_cast<double>(level_samples * 2)),
-                     std::sqrt(music_energy / static_cast<double>(level_samples * 2)), g_cores[0].mvol[0], g_cores[0].mvol[1], g_cores[1].mvol[0], g_cores[1].mvol[1]);
+        std::fprintf(stderr, "[spu2] levels: voices %.0f, music %.0f, mvol core0 %04X/%04X core1 %04X/%04X, avol %04X/%04X, mmix %03X %03X\n", std::sqrt(voice_energy / static_cast<double>(level_samples * 2)),
+                     std::sqrt(music_energy / static_cast<double>(level_samples * 2)), g_cores[0].mvol[0], g_cores[0].mvol[1], g_cores[1].mvol[0], g_cores[1].mvol[1],
+                     g_cores[1].avol[0], g_cores[1].avol[1], g_cores[0].regs[0x198 >> 1], g_cores[1].regs[0x198 >> 1]);
         voice_energy = music_energy = 0;
         level_samples = 0;
     }
-    for (unsigned n = 0; n < kBatch; ++n) {
-        std::int32_t mix[2] = {};
-        for (int c = 0; c < 2; ++c) {
-            const std::int32_t l = sum[c][n][0] * master(g_cores[c].mvol[0]) >> 15, r = sum[c][n][1] * master(g_cores[c].mvol[1]) >> 15;
-            if (!c) {
-                rings[1][0][n] = clamp16(l);
-                rings[1][1][n] = clamp16(r);
-            }
-            mix[0] += l;
-            mix[1] += r;
-        }
-        out[n * 2] = soft_clip16(g_dc.step(0, mix[0]));
-        out[n * 2 + 1] = soft_clip16(g_dc.step(1, mix[1]));
-    }
+    // Core 1 mixes core 0 in, so what it puts out is all there is to hear
+    for (unsigned n = 0; n < kBatch; ++n)
+        for (int s = 0; s < 2; ++s) out[n * 2 + s] = clamp16(g_dc.step(s, clamp16(sum[1][n][s])));
     write_rings(0, rings[0]);
     write_rings(1, rings[1]);
     if (count && ++ticks % 15000 == 0)
@@ -649,7 +721,7 @@ std::uint16_t *master_reg(int core, std::uint32_t off) {
     case 0xA: return &k.avol[1];
     case 0xC: return &k.bvol[0];
     case 0xE: return &k.bvol[1];
-    default: return nullptr;
+    default: return off >= 0x14u ? &k.coef[(off - 0x14u) / 2] : nullptr;
     }
 }
 
@@ -680,8 +752,8 @@ void reset() {
     for (Core &k : g_cores) k = Core{};
     std::memset(g_block_end, 0, sizeof g_block_end);
     std::memset(g_prev, 0, sizeof g_prev);
-    g_reverb[0].clear();
-    g_reverb[1].clear();
+    for (Reverb &r : g_reverb) r = Reverb{};
+    for (Noise &n : g_noise) n = Noise{};
     g_spdif_out = g_spdif_mode = g_spdif_media = 0;
     g_audio.clear();
     g_record = std::getenv("PS2_DUMP_AUDIO") != nullptr;
@@ -714,6 +786,8 @@ void write(std::uint32_t a, std::uint32_t v, unsigned size) {
     v &= 0xFFFFu;
     if (off < 0x760u) write_core((off & 0x400u) ? 1 : 0, off & 0x3FEu, v);
     else if (off < 0x7B0u) {
+        static const bool trace = std::getenv("PS2_TRACE_SPU2") != nullptr;
+        if (trace) std::fprintf(stderr, "[spu2] core %d master 0x%02X = 0x%04X\n", (off - 0x760u) / 0x28, (off - 0x760u) % 0x28, v);
         if (std::uint16_t *reg = master_reg((off - 0x760u) / 0x28, (off - 0x760u) % 0x28)) *reg = static_cast<std::uint16_t>(v);
     } else write_global(off, v);
 }
@@ -777,8 +851,8 @@ void state(ps2::state::Stream &s) {
             for (const Voice &v : k.voices)
                 for (int i = 0; i < 2; ++i) block_end(v)[i] = (g_ram[v.block[i] & kRamMask] >> 8) & 1u;
             std::memset(g_prev, 0, sizeof g_prev);
-            g_reverb[0].clear();
-            g_reverb[1].clear();
+            for (Reverb &r : g_reverb) r = Reverb{};
+            for (Noise &n : g_noise) n = Noise{};
             g_dc.clear();
         }
         s.pod(k.attr);
@@ -799,6 +873,16 @@ void state(ps2::state::Stream &s) {
             s.pod(t.channel);
         });
         s.pod(k.regs);
+        Reverb &r = g_reverb[&k - g_cores];
+        if (s.version() >= 8) {
+            s.pod(k.coef);
+            s.pod(r.area);
+            s.pod(r.position);
+        } else if (k.regs[0x2E6 >> 1] || k.regs[0x2E4 >> 1]) {
+            // States before did not hold the coefficients: take those of the Room effect
+            constexpr std::uint16_t kRoom[10] = {0x6D80, 0x54B8, 0xBED0, 0, 0, 0xBA80, 0x5800, 0x5300, 0x8000, 0x8000};
+            std::copy(kRoom, kRoom + 10, k.coef);
+        }
     }
     s.pod(g_spdif_out);
     s.pod(g_spdif_mode);

@@ -48,10 +48,11 @@ int main() {
     if (!save_state(path)) return 1;
     std::ifstream input(path, std::ios::binary);
     std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(input), {}};
+    input.close();
     if (bytes.size() < 12) return 1;
     std::uint32_t version;
     std::memcpy(&version, bytes.data() + 8, sizeof version);
-    check(version == 7, "new snapshot layout uses version 7");
+    check(version == 8, "new snapshot layout uses version 8");
     hw::reset();
     iop::hw::reset();
     g_cpu.pc = 0x20000;
@@ -62,7 +63,7 @@ int main() {
     iop::hw::write(0x1F808414, 0x84000000, 4);
     check((iop::hw::read(0x1F808414, 4) & 0xFFFF) == 0x04A5, "snapshot restores the PHY register");
     // Unsupported versions must fail at the header, not after mutating RAM.
-    for (const std::uint32_t unsupported : {0u, 1u, 8u}) {
+    for (const std::uint32_t unsupported : {0u, 1u, 9u}) {
         std::memcpy(bytes.data() + 8, &unsupported, sizeof unsupported);
         g_cpu.pc = 0x30000;
         st32(0x9000, 0x12345678);
@@ -70,6 +71,12 @@ int main() {
         check(g_cpu.pc == 0x30000 && ld32(0x9000) == 0x12345678,
               "version rejection happens before CPU or RAM mutation");
     }
+    // A folder in the way of the new file stands for a disk that is full
+    std::filesystem::create_directory(path + ".new");
+    check(!save_state(path), "a state that cannot be written is reported");
+    std::filesystem::remove(path + ".new");
+    check(std::filesystem::file_size(path) == bytes.size(), "a failed save keeps the state that was there");
+    check(save_state(path) && !std::filesystem::exists(path + ".new"), "saving over a state replaces it");
     if (failures) return 1;
     std::puts("GT3 snapshot schema regression PASS");
     return 0;

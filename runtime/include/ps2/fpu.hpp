@@ -118,8 +118,14 @@ inline std::int32_t key(std::uint32_t x) {
     return (x & kSign) ? -magnitude : magnitude;
 }
 
-inline std::uint32_t max(std::uint32_t a, std::uint32_t b) { return key(a) >= key(b) ? a : b; }
-inline std::uint32_t min(std::uint32_t a, std::uint32_t b) { return key(a) <= key(b) ? a : b; }
+// MAX and MIN order the bits as they are: small values are not taken for zero
+// as arithmetic and compares take them, so an integer kept in a float register
+// comes through, and -0 is below +0.
+inline std::int32_t order(std::uint32_t x) {
+    return static_cast<std::int32_t>((x & kSign) ? x ^ kAbs : x);
+}
+inline std::uint32_t max(std::uint32_t a, std::uint32_t b) { return order(a) >= order(b) ? a : b; }
+inline std::uint32_t min(std::uint32_t a, std::uint32_t b) { return order(a) <= order(b) ? a : b; }
 
 inline std::uint32_t to_fixed(std::uint32_t x, int fraction) {
     const int e = static_cast<int>(exponent(x)) + fraction;

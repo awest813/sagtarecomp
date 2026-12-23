@@ -29,8 +29,9 @@ namespace ps2::gs::gpu {
 
 namespace {
 
-enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kPipelines };
-const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode"};
+enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kRasterWords, kPipelines };
+// kRasterWords is raster for frame and depth formats that fill a word per pixel
+const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "raster"};
 
 constexpr std::uint32_t kParamStride = 256;
 constexpr std::uint32_t kClutSlots = 2048;
@@ -74,6 +75,7 @@ WGPUBindGroupLayout g_layout = nullptr;
 WGPUPipelineLayout g_pipeline_layout = nullptr;
 WGPUBindGroup g_group = nullptr;
 WGPUComputePipeline g_pipelines[kPipelines] = {};
+bool g_pipelines_made = false;
 
 struct Command {
     Pipeline pipeline;
@@ -141,7 +143,7 @@ struct Batch {
     std::uint64_t key = ~0ull;
     int minx = 1 << 30, miny = 1 << 30, maxx = -1, maxy = -1;
     std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0;
-    bool zte = false, zwrite = false;
+    bool zte = false, zwrite = false, zused = false;
     std::uint32_t texflushes = 0;
     int rx0 = 0, ry0 = 0, rx1 = -2, ry1 = -2;
     Range fb_range, z_range;
@@ -307,7 +309,8 @@ bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, s
             if (!evict_front()) return false;
         g_cache_head = 0;
     }
-    while (!g_cache_ring.empty() && g_cache_ring.front().offset < g_cache_head + words)
+    // Until the head has gone round, the oldest entry lies behind it, out of the way
+    while (!g_cache_ring.empty() && g_cache_ring.front().offset >= g_cache_head && g_cache_ring.front().offset < g_cache_head + words)
         if (!evict_front()) return false;
     offset = g_cache_head;
     std::uint32_t *to = g_cache_copy.data() + offset;
@@ -464,21 +467,59 @@ struct Decode {
 };
 std::vector<Decode> g_decodes;
 
+// The words of a setup that name a texture and its palette
+constexpr int kTextureKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
+
+bool same_texture(const std::uint32_t *a, const std::uint32_t *b) {
+    bool same = (a[0] & 32768u) == (b[0] & 32768u);
+    for (const int k : kTextureKey) same = same && a[k] == b[k];
+    return same;
+}
+
+std::vector<double> g_setup_texels;
+std::vector<std::uint32_t> g_same_texture;
+
+// Finds for each setup the first one with the same texture, and about how many
+// texels the primitives of all those together look up.
+void count_texels(std::uint32_t prims, std::uint32_t setups) {
+    const Batch &b = g_batch;
+    static std::unordered_map<std::uint64_t, std::uint32_t> first;
+    first.clear();
+    g_same_texture.resize(setups);
+    for (std::uint32_t i = 0; i < setups; ++i) {
+        const std::uint32_t *w = b.setups.data() + i * kSetupWords;
+        std::uint64_t h = w[0] & 32768u;
+        for (const int k : kTextureKey) h = (h ^ w[k]) * 0x9E3779B97F4A7C15ull, h ^= h >> 32;
+        const std::uint32_t known = first.try_emplace(h, i).first->second;
+        // Two textures with one hash are rare; the later one then counts alone
+        g_same_texture[i] = same_texture(b.setups.data() + known * kSetupWords, w) ? known : i;
+    }
+    g_setup_texels.assign(setups, 0.0);
+    for (std::uint32_t i = 0; i < prims; ++i) {
+        const std::uint32_t *rec = b.prims.data() + i * kPrimWords, *setup = b.setups.data() + rec[0] * kSetupWords;
+        if (!(setup[0] & 2u)) continue;
+        double pixels = static_cast<double>((rec[3] & 0xFFFFu) - (rec[2] & 0xFFFFu) + 1u) * static_cast<double>((rec[3] >> 16) - (rec[2] >> 16) + 1u);
+        if (rec[1] == 0) pixels = std::min(pixels, 0.5 / std::fabs(static_cast<double>(u2f(rec[10]))));
+        g_setup_texels[g_same_texture[rec[0]]] += pixels * ((setup[0] & 16384u) ? 4.0 : 1.0) * g_scale * g_scale;
+    }
+}
+
+// Unpacks textures a batch reads often into plain colours before it is drawn.
+// Reading a texel straight from the memory gives the same colour at the price
+// of unpacking it, so a texture needs as many reads as it has texels.
 void plan_decodes(std::uint32_t prims) {
     Batch &b = g_batch;
     g_decodes.clear();
     if (!g_decode || prims <= kDecodePrims) return;
     const std::uint32_t setups = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
-    static const int kKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
+    count_texels(prims, setups);
     for (std::uint32_t i = 0; i < setups; ++i) {
         std::uint32_t *w = b.setups.data() + i * kSetupWords;
         if (!(w[0] & 2u)) continue;
         bool shared = false;
         for (const Decode &d : g_decodes) {
             const std::uint32_t *o = b.setups.data() + d.setup * kSetupWords;
-            bool same = (o[0] & 32768u) == (w[0] & 32768u);
-            for (int k : kKey) same = same && o[k] == w[k];
-            if (same) {
+            if (same_texture(o, w)) {
                 w[24] = d.offset;
                 shared = true;
                 break;
@@ -490,6 +531,7 @@ void plan_decodes(std::uint32_t prims) {
         const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) { return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size)); };
         if (!inside(mu, w[18], tw) || !inside(mv, w[19], th)) continue;
         const std::uint32_t words = 1u << (tw + th);
+        if (g_setup_texels[g_same_texture[i]] < words) continue;
         if (g_decoded_used + words > kDecodedWords) continue;
         if (g_scale > 1 && rendered(pages(w[12], w[13], w[14], 0, 0, (1 << tw) - 1, (1 << th) - 1))) continue;
         w[24] = g_decoded_used;
@@ -575,6 +617,16 @@ void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries
     g_command_info.push_back({g_commands.size(), {prims, tiles, entries, snapshot, b.prims[1], first[3] | (first[14] << 8) | (first[6] << 16), first[0], textured}});
 }
 
+// Whether no two pixels of the batch write to the same word
+bool whole_words() {
+    const Batch &b = g_batch;
+    const auto wide = [](std::uint32_t psm) { return psm == PSMCT32 || psm == PSMCT24 || psm == PSMZ32 || psm == PSMZ24; };
+    if (!wide(b.fpsm)) return false;
+    if (!b.zused) return true;
+    const Range frame = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), depth = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+    return wide(b.zpsm) && !frame.overlaps(depth.lo, depth.hi);
+}
+
 void flush_batch() {
     Batch &b = g_batch;
     if (b.prims.empty()) {
@@ -632,7 +684,7 @@ void flush_batch() {
     const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run);
     const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, tiles, list_offset, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run});
     note_raster(prims, tiles, total, snapshot);
-    g_commands.push_back({kRaster, std::min(tiles, 1024u), (tiles + 1023) / 1024, param});
+    g_commands.push_back({whole_words() ? kRasterWords : kRaster, std::min(tiles, 1024u), (tiles + 1023) / 1024, param});
     mark_rendered(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
     if (b.zwrite) mark_rendered(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
     b.prims.clear();
@@ -805,6 +857,27 @@ WGPUBuffer make_buffer(std::uint64_t size, WGPUBufferUsage usage) {
     d.size = size;
     d.usage = usage;
     return wgpuDeviceCreateBuffer(g_device, &d);
+}
+
+// The shader with the plain memory access that pipelines sharing no words can use
+std::string without_atomics(std::string code) {
+    const std::size_t from = code.find("// <vram>"), to = code.find("// </vram>");
+    if (from == std::string::npos || to == std::string::npos) return code;
+    return code.replace(from, to - from, R"(
+@group(0) @binding(0) var<storage, read_write> vram: array<u32>;
+
+fn vram_load(at: u32) -> u32 {
+    return vram[at];
+}
+
+fn vram_store(at: u32, word: u32) {
+    vram[at] = word;
+}
+
+fn vram_merge(at: u32, bits: u32, word: u32) {
+    vram[at] = (vram[at] & ~bits) | (word & bits);
+}
+)");
 }
 
 void rebuild_group() {
@@ -1045,7 +1118,12 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w) 
     if (attr & 0x100u) flags |= 16u;
     if ((c.zbuf >> 32) & 1u) flags |= 32u;
     if (c.test & 1u) flags |= 64u;
-    if ((c.test >> 14) & 1u) flags |= 128u;
+    const std::uint32_t fpsm = static_cast<std::uint32_t>(c.frame >> 24) & 0x3Fu;
+    // A frame without alpha passes the destination alpha test whatever it asks for
+    if (((c.test >> 14) & 1u) && fpsm != PSMCT24 && fpsm != PSMZ24) flags |= 128u;
+    // Keeping only the destination's alpha exists for 32-bit frames alone
+    std::uint32_t afail = static_cast<std::uint32_t>(c.test >> 12) & 3u;
+    if (afail == 3u && fpsm != PSMCT32 && fpsm != PSMZ32) afail = 1u;
     if ((c.test >> 15) & 1u) flags |= 256u;
     if ((c.test >> 16) & 1u) flags |= 512u;
     if (st.pabe & 1u) flags |= 1024u;
@@ -1059,11 +1137,11 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w) 
     w[0] = flags;
     w[1] = (static_cast<std::uint32_t>(c.frame) & 0x1FFu) * 32u;
     w[2] = static_cast<std::uint32_t>(c.frame >> 16) & 0x3Fu;
-    w[3] = static_cast<std::uint32_t>(c.frame >> 24) & 0x3Fu;
+    w[3] = fpsm;
     w[4] = static_cast<std::uint32_t>(c.frame >> 32);
     w[5] = (static_cast<std::uint32_t>(c.zbuf) & 0x1FFu) * 32u;
     w[6] = zpsm;
-    w[7] = (static_cast<std::uint32_t>(c.test >> 1) & 7u) | ((static_cast<std::uint32_t>(c.test >> 12) & 3u) << 4) |
+    w[7] = (static_cast<std::uint32_t>(c.test >> 1) & 7u) | (afail << 4) |
            ((static_cast<std::uint32_t>(c.test >> 17) & 3u) << 8) | ((static_cast<std::uint32_t>(c.alpha) & 0xFFu) << 12) |
            ((static_cast<std::uint32_t>(c.tex0 >> 35) & 3u) << 20) | ((static_cast<std::uint32_t>(c.clamp) & 0xFu) << 24) |
            ((static_cast<std::uint32_t>(st.scanmsk) & 3u) << 28);
@@ -1221,6 +1299,13 @@ bool init(Mode m) {
         dd.requiredFeatures = &timestamp_feature;
     }
     dd.uncapturedErrorCallbackInfo.callback = on_error;
+    // A driver update, a reset or a computer that slept can take the device away for good
+    dd.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
+    dd.deviceLostCallbackInfo.callback = [](WGPUDevice const *, WGPUDeviceLostReason, WGPUStringView message, void *, void *) {
+        const std::size_t length = message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length;
+        std::fprintf(stderr, "[gpu] device lost: %.*s\n", static_cast<int>(length), message.data);
+        if (g_device && g_options.on_device_lost) g_options.on_device_lost();
+    };
     bool device_done = false;
     WGPURequestDeviceCallbackInfo dcb = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
     dcb.mode = WGPUCallbackMode_AllowSpontaneous;
@@ -1303,25 +1388,47 @@ bool init(Mode m) {
     pld.bindGroupLayouts = &g_layout;
     g_pipeline_layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
 
-    WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
-    source.code = view(kGsShader);
-    WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-    md.nextInChain = &source.chain;
-    WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
+    const auto make_module = [](const std::string &code) {
+        WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
+        source.code = view(code.c_str());
+        WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+        md.nextInChain = &source.chain;
+        return wgpuDeviceCreateShaderModule(g_device, &md);
+    };
+    const std::string code = kGsShader;
+    WGPUShaderModule module = make_module(code), words_module = make_module(without_atomics(code));
     for (int i = 0; i < kPipelines; ++i) {
         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         cd.layout = g_pipeline_layout;
-        cd.compute.module = module;
+        cd.compute.module = i == kUpload || i == kCopyWrite || i == kRaster ? module : words_module;
         cd.compute.entryPoint = view(kEntryPoints[i]);
         WGPUConstantEntry constant = WGPU_CONSTANT_ENTRY_INIT;
         constant.key = view("SCALE");
         constant.value = static_cast<double>(g_scale);
         cd.compute.constantCount = 1;
         cd.compute.constants = &constant;
+#ifdef __EMSCRIPTEN__
+        // The two raster pipelines take a second each on a first visit; the browser makes them side by side when it may
+        static int waiting = 0;
+        ++waiting;
+        WGPUCreateComputePipelineAsyncCallbackInfo pcb = WGPU_CREATE_COMPUTE_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+        pcb.mode = WGPUCallbackMode_AllowSpontaneous;
+        pcb.callback = [](WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline made, WGPUStringView, void *slot, void *) {
+            if (status == WGPUCreatePipelineAsyncStatus_Success) *static_cast<WGPUComputePipeline *>(slot) = made;
+            if (--waiting == 0) g_pipelines_made = true;
+        };
+        pcb.userdata1 = &g_pipelines[i];
+        wgpuDeviceCreateComputePipelineAsync(g_device, &cd, pcb);
+#else
         g_pipelines[i] = wgpuDeviceCreateComputePipeline(g_device, &cd);
-        if (!g_pipelines[i]) return false;
+        if (i + 1 == kPipelines) g_pipelines_made = true;
+#endif
     }
+    wait_until(g_pipelines_made);
+    for (const WGPUComputePipeline made : g_pipelines)
+        if (!made) return false;
     wgpuShaderModuleRelease(module);
+    wgpuShaderModuleRelease(words_module);
     ensure_capacity();
     g_mode = m;
     return true;
@@ -1476,10 +1583,12 @@ void draw(const State &st, const Vertex *v, int count) {
         b.zpsm = setup[6];
         b.zte = false;
         b.zwrite = false;
+        b.zused = false;
         b.rx1 = -2;
     }
     b.zte = b.zte || zte;
     b.zwrite = b.zwrite || (zte && !(flags & 32u));
+    b.zused = b.zused || (zte && (!(flags & 32u) || ((setup[7] >> 8) & 3u) > 1u));
     const std::size_t setups = b.setups.size() / kSetupWords;
     std::uint32_t setup_index;
     if (setups && std::memcmp(b.setups.data() + (setups - 1) * kSetupWords, setup, kSetupWords * 4) == 0) {

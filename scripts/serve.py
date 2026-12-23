@@ -24,6 +24,8 @@ import threading
 import time
 import urllib.parse
 
+from web_version import stamped_page, version_of
+
 RECORD = None
 if '--record' in sys.argv:
     at = sys.argv.index('--record')
@@ -57,6 +59,20 @@ ROOM_IDLE = 3600
 TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.data': 'application/octet-stream'}
 
 
+VERSION = {}
+
+
+def build_version():
+    """The build may be made again while it is served."""
+    try:
+        made = [os.path.getmtime(os.path.join(BUILD, name)) for name in ('ps2web.wasm', 'ps2web.data')]
+        if VERSION.get('made') != made:
+            VERSION.update(version=version_of(BUILD), made=made)
+        return VERSION['version']
+    except OSError:
+        return ''
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def target(self):
         path = self.path.split('?', 1)[0]
@@ -79,7 +95,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Vary', 'Accept-Encoding')
         self.send_header('Content-Length', str(length))
         self.send_header('Accept-Ranges', 'bytes')
-        self.send_header('Cache-Control', 'no-cache')
+        info = os.stat(path)
+        self.send_header('ETag', '"%x-%x%s"' % (info.st_mtime_ns, info.st_size, '-' + encoding if encoding else ''))
+        version = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('v')
+        # Only the version this build has: a page of an older one must not keep these files under its name
+        kept = version and version[0] == build_version()
+        self.send_header('Cache-Control', 'public, max-age=31536000, immutable' if kept else 'no-cache')
         self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
         self.send_header('Cross-Origin-Embedder-Policy', 'require-corp')
         self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
@@ -149,6 +170,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_json(result)
 
     def do_HEAD(self):
+        # The page asks whether it can offer rooms here
+        if ROOM_PATH.match(self.path.split('?', 1)[0]):
+            self.send_response(204)
+            self.end_headers()
+            return
         path = self.target()
         if not path:
             self.send_error(404)
@@ -165,14 +191,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not path:
             self.send_error(404)
             return
-        packed = path + '.gz'
-        if ('Range' not in self.headers and 'gzip' in self.headers.get('Accept-Encoding', '') and os.path.isfile(packed)
-                and os.path.getmtime(packed) >= os.path.getmtime(path)):
+        if path == os.path.join(BUILD, 'ps2web.html'):
+            page = stamped_page(BUILD, build_version())
             self.send_response(200)
-            self.headers_for(path, os.path.getsize(packed), 'gzip')
-            with open(packed, 'rb') as f:
-                shutil.copyfileobj(f, self.wfile, 1 << 20)
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(page)))
+            self.send_header('Cache-Control', 'no-cache')
+            self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
+            self.send_header('Cross-Origin-Embedder-Policy', 'require-corp')
+            self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+            self.end_headers()
+            self.wfile.write(page)
             return
+        asked = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('v')
+        if asked and os.path.dirname(path) == BUILD and path.endswith(('.wasm', '.data')) and asked[0] != build_version():
+            self.send_error(409, 'Another build is served now. Reload the page.')
+            return
+        # Compressed copies are not only quicker to send: browsers keep no file in
+        # their cache that is as large as the game's code without compression
+        accepted = re.split(r'\s*,\s*', self.headers.get('Accept-Encoding', ''))
+        for encoding, suffix in (('br', '.br'), ('gzip', '.gz')):
+            packed = path + suffix
+            if ('Range' not in self.headers and encoding in accepted and os.path.isfile(packed)
+                    and os.path.getmtime(packed) >= os.path.getmtime(path)):
+                self.send_response(200)
+                self.headers_for(path, os.path.getsize(packed), encoding)
+                with open(packed, 'rb') as f:
+                    shutil.copyfileobj(f, self.wfile, 1 << 20)
+                return
         size = os.path.getsize(path)
         match = re.match(r'bytes=(\d*)-(\d*)$', self.headers.get('Range', '').strip())
         start, end = 0, size - 1

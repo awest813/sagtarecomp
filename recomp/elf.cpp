@@ -80,7 +80,8 @@ Image Image::raw(std::uint32_t address, std::vector<std::uint8_t> bytes, std::pa
     return image;
 }
 
-Image Image::split(std::uint32_t address, const std::vector<std::uint8_t> &bytes, std::uint32_t code_begin, std::uint32_t code_end) {
+Image Image::split(std::uint32_t address, const std::vector<std::uint8_t> &bytes, std::uint32_t code_begin, std::uint32_t code_end,
+                   std::uint32_t init_begin, std::uint32_t init_end) {
     Image image;
     const auto add = [&](std::uint32_t from, std::uint32_t to, bool executable) {
         if (from >= to) return;
@@ -88,7 +89,12 @@ Image Image::split(std::uint32_t address, const std::vector<std::uint8_t> &bytes
     };
     add(0, code_begin, false);
     add(code_begin, code_end, true);
-    add(code_end, static_cast<std::uint32_t>(bytes.size()), false);
+    const bool init = init_begin >= code_end && init_begin < init_end;
+    if (init) {
+        add(code_end, init_begin, false);
+        add(init_begin, init_end, true);
+    }
+    add(init ? init_end : code_end, static_cast<std::uint32_t>(bytes.size()), false);
     image.text_ = {address + code_begin, address + code_end};
     return image;
 }

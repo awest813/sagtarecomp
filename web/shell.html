@@ -3,13 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="ps2web-version" content="none">
 <title>GTA: San Andreas — WebGPU Recomp</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23e8b954'/%3E%3Cpath d='M12 9v14l11-7z' fill='%23141418'/%3E%3C/svg%3E">
 <style>
+  /* an element's own display rule must not bring back what the page hides */
+  [hidden] { display: none !important; }
   :root { color-scheme: dark; --accent: #e8b954; --accent-bg: #2a3a55; --surface: #141418; --border: #2a2a33; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0b0d; color: #d8d8dc; font: 13px system-ui, sans-serif; }
   body { display: flex; flex-direction: column; }
   #stage { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; }
-  canvas { width: 100%; height: 100%; display: block; background: #000; }
+  canvas { width: 100%; height: 100%; display: block; background: #000; outline: none; }
   #remote { display: none; width: 100%; height: 100%; background: #000; object-fit: fill; }
   body.guest #remote { display: block; }
   body.guest.frames #remote { display: none; }
@@ -127,6 +131,10 @@
   .cm-box h3 { margin: 0 0 10px; font-size: 16px; color: #fff; }
   .cm-grid { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 12px; margin-bottom: 14px; }
   .cm-grid kbd { background: #262b38; border: 1px solid #3a4154; border-radius: 4px; padding: 1px 6px; font-family: ui-monospace, monospace; color: #e8b954; }
+  #halted { position: fixed; inset: 0; z-index: 9; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.74); padding: 16px; }
+  #halted[hidden] { display: none; }
+  #halted .cm-box { max-width: 400px; text-align: center; }
+  #halted p { margin: 0 0 14px; font-size: 13px; color: #c3cbdb; overflow-wrap: anywhere; }
   .slot-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
   .slot-card { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; background: #1c1f2b; border: 1px solid #2b3040; }
   .slot-thumb { width: 76px; height: 52px; border-radius: 5px; object-fit: cover; background: #0c0d12; border: 1px solid #2a2f3d; flex-shrink: 0; display: flex; align-items: center; justify-content: center; color: #566078; font-size: 11px; }
@@ -207,7 +215,16 @@
 </style>
 </head>
 <body>
-<div id="stage"><canvas id="canvas" tabindex="0"></canvas><video id="remote" playsinline></video></div>
+<div id="stage"><canvas id="canvas" tabindex="0"></canvas><video id="remote" playsinline></video>
+  <div id="halted" role="alertdialog" aria-labelledby="halted-title" aria-describedby="halted-why" hidden>
+    <div class="cm-box">
+      <h3 id="halted-title">The game has stopped</h3>
+      <p id="halted-why"></p>
+      <button id="halted-reload" type="button" class="btn-primary">Reload the page</button>
+      <button id="halted-report" type="button">Copy report</button>
+    </div>
+  </div>
+</div>
 <div id="touch" class="controls" aria-hidden="true">
   <div class="cluster left">
     <div class="shoulders"><div class="ctl shoulder" data-btn="256">L2</div><div class="ctl shoulder" data-btn="1024">L1</div></div>
@@ -218,8 +235,10 @@
     <div class="stick" data-stick><div class="knob" id="knob"></div></div>
   </div>
   <div class="cluster mid">
+    <div class="ctl small" data-btn="2">L3</div>
     <div class="ctl small" data-btn="1">Select</div>
     <div class="ctl small" data-btn="8">Start</div>
+    <div class="ctl small" data-btn="4">R3</div>
   </div>
   <div class="cluster right">
     <div class="shoulders"><div class="ctl shoulder" data-btn="2048">R1</div><div class="ctl shoulder" data-btn="512">R2</div></div>
@@ -374,7 +393,7 @@
       <kbd>C / B</kbd><span>L3 (Crouch / Horn) · R3 (Look Behind / Sub-mission)</span>
       <kbd>Enter / P</kbd><span>Start (Pause Menu / Map)</span>
       <kbd>V / Backspace</kbd><span>Select (Change Camera View)</span>
-      <kbd>F5 / Alt+S · F8 / Alt+L</kbd><span>Quick Save / Quick Load (Slot 0 · Chromebook-friendly)</span>
+      <kbd>F5 / Alt+S · F8 / Alt+L</kbd><span>Quick Save / Quick Load</span>
       <kbd>Alt+Enter</kbd><span>Toggle Fullscreen</span>
     </div>
     <div id="cm-grid-classic" class="cm-grid" hidden>
@@ -388,10 +407,11 @@
       <kbd>1 / 2</kbd><span>L2 / R2 (Look Left / Right, Weapon)</span>
       <kbd>Enter</kbd><span>Start (Pause Menu / Map)</span>
       <kbd>Backspace</kbd><span>Select (Camera Mode)</span>
-      <kbd>F5 / Alt+S · F8 / Alt+L</kbd><span>Quick Save / Quick Load (Slot 0 · Chromebook-friendly)</span>
+      <kbd>F5 / Alt+S · F8 / Alt+L</kbd><span>Quick Save / Quick Load</span>
       <kbd>F</kbd><span>Toggle Fullscreen</span>
     </div>
-    <p style="margin:0 0 12px;font-size:12px;color:#98a2b3">Standard USB/Bluetooth PlayStation &amp; Xbox controllers work automatically with radial deadzone, analog sticks, pressure-sensitive buttons, and dual-motor rumble.</p>
+    <p style="margin:0 0 12px;font-size:12px;color:#98a2b3">Standard USB/Bluetooth PlayStation &amp; Xbox controllers work automatically with radial deadzone, analog sticks, pressure-sensitive buttons, and dual-motor rumble. On a touch screen, drag the picture to look around.</p>
+    <p id="cm-fullscreen" style="margin:0 0 12px;font-size:12px;color:#98a2b3">Play in fullscreen to use Ctrl and W together: in a window the browser may take Ctrl+W as its own shortcut and close the tab.</p>
     <button id="controls-close" type="button" style="width:100%">Close</button>
   </div>
 </div>
@@ -851,8 +871,9 @@ function showToast(text, ms = 2600) {
 function note(text) {
   if (!noteTimer) noteRestore = statusEl.textContent;
   clearTimeout(noteTimer);
-  statusEl.textContent = text;
   showToast(text);
+  if (haltReason) return;  // why the game stopped stays on the page
+  statusEl.textContent = text;
   noteTimer = setTimeout(() => {
     statusEl.textContent = noteRestore;
     noteTimer = 0;
@@ -882,19 +903,44 @@ reportButton.addEventListener('click', async () => {
     URL.revokeObjectURL(link.href);
   }
 });
-let cardTimer = 0;
+document.getElementById('halted-reload').addEventListener('click', () => location.reload());
+document.getElementById('halted-report').addEventListener('click', () => reportButton.click());
+let cardTimer = 0, cardWriting = false, cardWaiting = [], cardImport = null, cardUnreadable = false, askedToKeep = false;
+// Without this the browser may clear saves when the disk runs low
+function keepStorage() {
+  if (askedToKeep || !navigator.storage || !navigator.storage.persist) return;
+  askedToKeep = true;
+  navigator.storage.persist().catch(() => {});
+}
 function storeCard(then) {
+  if (then) cardWaiting.push(then);
   clearTimeout(cardTimer);
-  cardTimer = setTimeout(() => {
-    try {
-      FS.syncfs(false, (err) => {
-        if (err) console.warn('memory card: could not write browser storage', err);
-        if (then) then();
-      });
-    } catch (e) {
-      if (then) then();
+  cardTimer = setTimeout(writeCard, 300);
+}
+function writeCard() {
+  cardTimer = 0;
+  // one at a time: what changed during a write is stored by the next one
+  if (cardWriting) return storeCard();
+  cardWriting = true;
+  const waiting = cardWaiting;
+  cardWaiting = [];
+  const done = (err) => {
+    cardWriting = false;
+    if (err) {
+      console.warn('memory card: could not write browser storage', err);
+      note('The memory card could not be stored in this browser. Export it from the menu before you close this page.');
+    } else {
+      keepStorage();
     }
-  }, 300);
+    for (const then of waiting) then(err);
+  };
+  // what the browser holds could not be read, so writing would replace saves the player still has
+  if (cardUnreadable) return done(new Error('the stored card could not be read'));
+  try {
+    // the running game may have written its own card over the imported one
+    if (cardImport) FS.writeFile(CARD_FILE, cardImport);
+    FS.syncfs(false, done);
+  } catch (e) { done(e); }
 }
 document.getElementById('export-card').addEventListener('click', () => {
   let data = null;
@@ -931,7 +977,12 @@ importInput.addEventListener('change', async () => {
     note('Import failed: ' + e.message);
     return;
   }
-  storeCard(() => location.reload());
+  cardUnreadable = false;
+  cardImport = data;
+  storeCard((err) => {
+    if (err) cardImport = null;
+    else location.reload();
+  });
 });
 const statsEl = document.getElementById('stats');
 const statsLog = new URLSearchParams(location.search).has('statslog');
@@ -982,6 +1033,8 @@ const missing = guestRoom ? [] : missingFeatures();
 
 const touchRoot = document.getElementById('touch'), knob = document.getElementById('knob');
 let touchPad = { buttons: 0, x: 0, y: 0, stick: false };
+// a finger dragged over the picture is the right stick, the camera
+let touchLook = null;
 const fingers = new Map();
 const isChromeOS = /\bCrOS\b/.test(navigator.userAgent);
 const isEdge = /\bEdg\//.test(navigator.userAgent);
@@ -997,7 +1050,7 @@ function circleOf(el) {
   return { x: r.left + r.width / 2, y: r.top + r.height / 2, r: r.width / 2 };
 }
 function onTouch(e) {
-  e.preventDefault();
+  if (e.cancelable) e.preventDefault();
   const seen = new Set();
   let buttons = 0, sx = 0, sy = 0, stick = false;
   for (const t of e.touches) {
@@ -1006,7 +1059,7 @@ function onTouch(e) {
     if (!f) {
       const start = document.elementFromPoint(t.clientX, t.clientY);
       const region = start && start.closest('[data-stick],[data-dpad]');
-      f = region ? { kind: region.hasAttribute('data-stick') ? 'stick' : 'dpad', el: region } : { kind: 'button' };
+      f = region ? { kind: region.hasAttribute('data-stick') ? 'stick' : 'dpad', el: region } : { kind: touchRoot.contains(start) ? 'button' : 'none' };
       fingers.set(t.identifier, f);
     }
     if (f.kind === 'stick') {
@@ -1025,7 +1078,7 @@ function onTouch(e) {
         if (angle > 112.5 || angle < -112.5) buttons |= 0x80;
         if (angle > -157.5 && angle < -22.5) buttons |= 0x10;
       }
-    } else {
+    } else if (f.kind === 'button') {
       const over = document.elementFromPoint(t.clientX, t.clientY);
       const button = over && over.closest('[data-btn]');
       if (button && touchRoot.contains(button)) buttons |= Number(button.dataset.btn);
@@ -1038,6 +1091,24 @@ function onTouch(e) {
   touchRoot.querySelectorAll('[data-dir]').forEach((el) => el.classList.toggle('on', (buttons & Number(el.dataset.dir)) !== 0));
 }
 for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) touchRoot.addEventListener(type, onTouch, { passive: false });
+function onLook(e) {
+  if (!document.body.classList.contains('touch')) return;
+  for (const t of e.changedTouches) {
+    if (e.type === 'touchstart') {
+      if (!touchLook) touchLook = { id: t.identifier, fromX: t.clientX, fromY: t.clientY, x: 0, y: 0 };
+    } else if (touchLook && t.identifier === touchLook.id) {
+      if (e.type === 'touchmove') {
+        const dx = (t.clientX - touchLook.fromX) / 70, dy = (t.clientY - touchLook.fromY) / 70;
+        const len = Math.max(1, Math.hypot(dx, dy));
+        touchLook.x = dx / len;
+        touchLook.y = dy / len;
+      } else {
+        touchLook = null;
+      }
+    }
+  }
+}
+for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) document.getElementById('stage').addEventListener(type, onLook, { passive: true });
 
 const scaleSelect = document.getElementById('scale');
 let scale = params.get('PS2_SCALE');
@@ -1046,7 +1117,21 @@ if (!scale) {
 }
 scale = ['1', '2', '3'].includes(scale) ? scale : '1';
 scaleSelect.value = scale;
-scaleSelect.addEventListener('change', () => {
+// The size and shape of the picture are fixed once the game runs. Changing them reloads the page, so the game is saved first.
+async function saveBeforeReload(what) {
+  const again = localDisc && !localDisc.cacheKey ? 'choose your disc again and press Continue' : 'press Continue';
+  if (!confirm('Changing the ' + what + ' restarts the player. Your game is saved as the quick save first, in place of the one there. Afterwards, ' + again + '.')) return false;
+  if (stateBusy) {
+    note('The player is busy. Try again.');
+    return false;
+  }
+  return saveState(0);
+}
+scaleSelect.addEventListener('change', async () => {
+  if (typeof Module !== 'undefined' && Module.running && !await saveBeforeReload('resolution')) {
+    scaleSelect.value = scale;
+    return;
+  }
   scale = scaleSelect.value;
   try { localStorage.setItem('ps2web-scale', scale); } catch (e) {}
   if (typeof lScale !== 'undefined' && lScale) lScale.value = scale;
@@ -1068,7 +1153,11 @@ if (!aspect) {
 aspect = aspect === '16:9' ? '16:9' : '4:3';
 aspectSelect.value = aspect;
 document.body.classList.toggle('wide', aspect === '16:9');
-aspectSelect.addEventListener('change', () => {
+aspectSelect.addEventListener('change', async () => {
+  if (typeof Module !== 'undefined' && Module.running && !await saveBeforeReload('picture shape')) {
+    aspectSelect.value = aspect;
+    return;
+  }
   aspect = aspectSelect.value === '16:9' ? '16:9' : '4:3';
   try { localStorage.setItem('ps2web-aspect', aspect); } catch (e) {}
   document.body.classList.toggle('wide', aspect === '16:9');
@@ -1092,6 +1181,7 @@ const savesModal = document.getElementById('saves-modal');
 const slotListEl = document.getElementById('slot-list');
 const importStateInput = document.getElementById('import-state-file');
 const STATE_FILE = '/quicksave.state';
+const STATE_VERSION = 8;  // kStateVersion in runtime/src/system.cpp
 const SLOT_NAMES = ['Quick Save (F5 / F8)', 'Slot 1', 'Slot 2', 'Slot 3'];
 let stateBusy = false, statePending = null, importTargetSlot = 0;
 
@@ -1102,7 +1192,7 @@ function slotKey(slot) {
   return slot ? (stateKey() + '#' + slot) : stateKey();
 }
 
-function stateSlot(slot, value) {
+function withSlots(mode, work) {
   return new Promise((resolve, reject) => {
     const open = indexedDB.open('ps2-player-quicksave', 1);
     open.onupgradeneeded = () => open.result.createObjectStore('slots');
@@ -1110,23 +1200,61 @@ function stateSlot(slot, value) {
     open.onblocked = () => reject(new Error('Close other player tabs and try again.'));
     open.onsuccess = () => {
       const db = open.result;
-      const mode = value === undefined ? 'readonly' : 'readwrite';
       const transaction = db.transaction('slots', mode);
-      const store = transaction.objectStore('slots');
-      const key = slotKey(slot);
-      const request = value === undefined ? store.get(key) : (value === null ? store.delete(key) : store.put(value, key));
-      transaction.oncomplete = () => { db.close(); resolve(request.result); };
+      const read = work(transaction.objectStore('slots'));
+      transaction.oncomplete = () => { db.close(); resolve(read()); };
       transaction.onabort = () => { db.close(); reject(transaction.error || new Error('Browser storage write failed.')); };
     };
   });
+}
+// A save is some 46 MB. What the lists show of it is kept next to it, so that they need not read it.
+const slotInfo = (record) => ({ savedAt: record.savedAt, scale: record.scale, thumb: record.thumb, size: record.bytes.length });
+const infoKey = (slot) => slotKey(slot) + '#info';
+function stateSlot(slot, value) {
+  const key = slotKey(slot);
+  if (value === undefined) return withSlots('readonly', (store) => { const request = store.get(key); return () => request.result; });
+  return withSlots('readwrite', (store) => {
+    if (value === null) {
+      store.delete(key);
+      store.delete(infoKey(slot));
+    } else {
+      store.put(value, key);
+      store.put(slotInfo(value), infoKey(slot));
+    }
+    return () => undefined;
+  });
+}
+async function stateInfo(slot) {
+  const [there, info] = await withSlots('readonly', (store) => {
+    const count = store.count(slotKey(slot)), request = store.get(infoKey(slot));
+    return () => [count.result > 0, request.result];
+  });
+  if (!there || info) return there ? info : null;
+  // saved before there was such a note
+  const record = await stateSlot(slot);
+  if (!record || !record.bytes) return null;
+  const made = slotInfo(record);
+  await withSlots('readwrite', (store) => { store.put(made, infoKey(slot)); return () => undefined; }).catch(() => {});
+  return made;
 }
 
 async function listAllSlots() {
   const out = [];
   for (let i = 0; i < SLOT_NAMES.length; ++i) {
-    try { out.push(await stateSlot(i)); } catch (e) { out.push(null); }
+    try { out.push(await stateInfo(i)); } catch (e) { out.push(null); }
   }
   return out;
+}
+// The save in a slot, checked
+async function readSave(slot) {
+  const record = await stateSlot(slot);
+  if (!record) throw new Error('No save in ' + SLOT_NAMES[slot] + ' yet.');
+  if (!(record.bytes instanceof Uint8Array) || (record.digest && await stateDigest(record.bytes) !== record.digest)) {
+    throw new Error('That save is damaged and was not loaded.');
+  }
+  const problem = stateProblem(record.bytes);
+  if (problem) throw new Error(problem);
+  return record;
 }
 
 function captureThumb() {
@@ -1143,10 +1271,26 @@ function captureThumb() {
   }
 }
 
+// Why a file cannot be a saved game of this player, or '' when it can
+function stateProblem(bytes) {
+  const text = (at, length) => String.fromCharCode(...bytes.subarray(at, at + length));
+  if (bytes.length < 64 || text(0, 8) !== 'PS2STATE') return 'That file is not a saved game of this player.';
+  if (text(bytes.length - 8, 3) !== 'end') return 'That saved game is incomplete.';
+  const version = new DataView(bytes.buffer, bytes.byteOffset).getUint32(8, true);
+  if (version > STATE_VERSION) return 'That saved game was made by a newer version of the player.';
+  return version < 2 ? 'That saved game is too old for this player.' : '';
+}
+
 async function stateDigest(bytes) {
   if (!crypto.subtle) return '';
   const hash = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function storageProblem(error) {
+  if (error.name === 'QuotaExceededError') return 'Not enough device storage. Your previous save is unchanged.';
+  if (error.name === 'SecurityError' || error.name === 'InvalidStateError' || error.name === 'UnknownError') return 'This browser does not let the page store anything. Private windows and strict privacy settings do that.';
+  return error.message;
 }
 
 function requestState(loading) {
@@ -1166,7 +1310,7 @@ function setStateBusy(busy) {
 }
 
 async function saveState(slot = 0) {
-  if (stateBusy || !Module.running) return;
+  if (stateBusy || !Module.running) return false;
   setStateBusy(true);
   note('Saving ' + SLOT_NAMES[slot] + '…');
   try {
@@ -1175,10 +1319,13 @@ async function saveState(slot = 0) {
     const bytes = FS.readFile(STATE_FILE);
     const record = { bytes, digest: await stateDigest(bytes), savedAt: Date.now(), scale, thumb };
     await stateSlot(slot, record);
+    keepStorage();
     note('Saved ' + SLOT_NAMES[slot] + ' · ' + new Date(record.savedAt).toLocaleTimeString());
     if (!savesModal.hidden) renderSaveSlots();
+    return true;
   } catch (error) {
-    note(error.name === 'QuotaExceededError' ? 'Not enough device storage. Your previous save is unchanged.' : error.message);
+    note(storageProblem(error));
+    return false;
   } finally {
     try { FS.unlink(STATE_FILE); } catch (e) {}
     setStateBusy(false);
@@ -1190,11 +1337,7 @@ async function loadState(slot = 0) {
   setStateBusy(true);
   note('Loading ' + SLOT_NAMES[slot] + '…');
   try {
-    const record = await stateSlot(slot);
-    if (!record) throw new Error('No save in ' + SLOT_NAMES[slot] + ' yet.');
-    if (!(record.bytes instanceof Uint8Array) || (record.digest && await stateDigest(record.bytes) !== record.digest)) {
-      throw new Error('That save is damaged and was not loaded.');
-    }
+    const record = await readSave(slot);
     FS.writeFile(STATE_FILE, record.bytes);
     await requestState(true);
     savesModal.hidden = true;
@@ -1259,7 +1402,7 @@ async function renderSaveSlots() {
     const meta = document.createElement('div');
     meta.className = 'slot-meta';
     meta.textContent = rec
-      ? new Date(rec.savedAt).toLocaleString() + ' · ' + (rec.bytes.length / 1048576).toFixed(1) + ' MB' + (rec.scale ? ' · ' + rec.scale + '×' : '')
+      ? new Date(rec.savedAt).toLocaleString() + ' · ' + (rec.size / 1048576).toFixed(1) + ' MB' + (rec.scale ? ' · ' + rec.scale + '×' : '')
       : 'Empty slot';
     info.appendChild(name);
     info.appendChild(meta);
@@ -1303,11 +1446,13 @@ importStateInput.addEventListener('change', async () => {
   if (!file) return;
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
+    const problem = stateProblem(bytes);
+    if (problem) throw new Error(problem);
     await stateSlot(importTargetSlot, { bytes, digest: await stateDigest(bytes), savedAt: Date.now(), scale });
     note('Imported ' + file.name + ' into ' + SLOT_NAMES[importTargetSlot]);
     if (!savesModal.hidden) renderSaveSlots();
   } catch (error) {
-    note(error.name === 'QuotaExceededError' ? 'Not enough device storage.' : error.message);
+    note(storageProblem(error));
   }
 });
 // Display post-processing options applied live on the next frame.
@@ -1407,9 +1552,18 @@ function toggleFullscreen() {
   const result = requestFullscreen.call(root, { navigationUI: 'hide' });
   if (result && result.then) {
     result.then(() => {
+      lockKeys();
       if (document.body.classList.contains('touch') && screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {});
     }).catch(() => {});
   }
+}
+// Ctrl fires and W walks, and Ctrl+W closes the tab; Ctrl+Shift+Q even signs a
+// Chromebook out. In fullscreen Chrome and Edge let the page have such keys
+// first. Escape and Alt+Tab keep their meaning.
+function lockKeys() {
+  if (!navigator.keyboard || !navigator.keyboard.lock) return;
+  const codes = Object.keys(modernKeyMap).concat(Object.keys(classicKeyMap), [...modernStickKeys]).filter((code) => /^(Key|Digit)/.test(code));
+  navigator.keyboard.lock([...new Set(codes)]).catch(() => {});
 }
 function onFullscreenChange() {
   if (!nativeFullscreen() && fullscreen && requestFullscreen) setFullscreen(false);
@@ -1421,21 +1575,19 @@ fullscreenButton.addEventListener('click', toggleFullscreen);
 document.getElementById('exit-fullscreen').addEventListener('click', toggleFullscreen);
 canvas.addEventListener('dblclick', toggleFullscreen);
 window.addEventListener('keydown', (e) => {
+  // Held a moment too long, or pressed with a list in focus, F5 would reload the page and the game would be gone
+  const saving = e.code === 'F5' || (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyS');
+  const loading = e.code === 'F8' || (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyL');
+  if (Module.running && (saving || loading)) {
+    e.preventDefault();
+    if (!e.repeat) saving ? saveState(0) : loadState(0);
+    return;
+  }
   if (e.repeat || e.target.tagName === 'SELECT') return;
   if (e.code === 'Escape') {
     if (!savesModal.hidden) { savesModal.hidden = true; e.preventDefault(); return; }
     if (!controlsModal.hidden) { controlsModal.hidden = true; e.preventDefault(); return; }
     if (!menu.hidden) { setMenu(false); e.preventDefault(); return; }
-  }
-  if ((e.code === 'F5' || (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyS')) && Module.running) {
-    e.preventDefault();
-    saveState(0);
-    return;
-  }
-  if ((e.code === 'F8' || (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyL')) && Module.running) {
-    e.preventDefault();
-    loadState(0);
-    return;
   }
   if ((e.code === 'Enter' && e.altKey) || e.code === 'F11' || (keyPreset === 'classic' && e.code === 'KeyF')) {
     e.preventDefault();
@@ -1444,44 +1596,136 @@ window.addEventListener('keydown', (e) => {
 });
 
 const workletSource = `
+// Plays the queue as it is while the game keeps up. A game that is too slow does
+// not fill it, so pieces of the sound are then played twice, joined where the
+// two fit best: it lasts longer and keeps its pitch. When the queue runs dry the
+// same join holds the last sound for a moment before it fades away.
+const kJoin = 256, kLongest = 1200, kHold = 1920;
 class Output extends AudioWorkletProcessor {
   constructor(options) {
     super();
     const { buffer, base } = options.processorOptions;
-    this.ring = new Uint32Array(buffer, base, 4);
+    this.ring = new Uint32Array(buffer, base, 8);
     this.capacity = this.ring[2];
-    this.samples = new Int16Array(buffer, base + 16, this.capacity * 2);
+    this.samples = new Int16Array(buffer, base + 32, this.capacity * 2);
+    this.at = Atomics.load(this.ring, 1);
     this.left = 0;
     this.right = 0;
     this.buffering = true;
     this.fade = 0;
     this.rebufferThreshold = 960; // 20 ms at 48 kHz prevents choppy buzz on underrun
+    this.level = 0; // frames waiting, averaged over about a tenth of a second
+    this.debt = 0; // frames to play twice
+    this.wait = 0;
+    this.lag = 0;
+    this.join = 0;
+    this.seen = 0;
+    this.held = 0; // frames played twice since the game last wrote any
+    this.hold = 1;
+    this.mono = new Float32Array(kLongest + kJoin);
+  }
+  // Finds how far back the sound is most like what comes next. Returns how alike, up to 1.
+  search(shortest) {
+    const mono = this.mono, samples = this.samples, mask = this.capacity - 1, from = this.at - kLongest;
+    for (let i = 0; i < mono.length; ++i) {
+      const p = ((from + i) & mask) * 2;
+      mono[i] = samples[p] + samples[p + 1];
+    }
+    let own = 1;
+    for (let i = 0; i < kJoin; ++i) own += mono[kLongest + i] * mono[kLongest + i];
+    const alike = (lag, step) => {
+      const back = kLongest - lag;
+      let both = 0, energy = 1;
+      for (let i = 0; i < kJoin; i += step) {
+        const v = mono[back + i];
+        both += v * mono[kLongest + i];
+        energy += v * v;
+      }
+      return both * step / Math.sqrt(energy * step * own);
+    };
+    let best = -2, lag = shortest;
+    for (let l = shortest; l <= kLongest; l += 4) {
+      const score = alike(l, 2);
+      if (score > best) { best = score; lag = l; }
+    }
+    const middle = lag;
+    best = -2;
+    for (let l = Math.max(shortest, middle - 3); l <= Math.min(kLongest, middle + 3); ++l) {
+      const score = alike(l, 1);
+      if (score > best) { best = score; lag = l; }
+    }
+    this.lag = lag;
+    return best;
   }
   process(inputs, outputs) {
-    const left = outputs[0][0], right = outputs[0][1];
+    const left = outputs[0][0], right = outputs[0][1], count = left.length;
     const write = Atomics.load(this.ring, 0), mask = this.capacity - 1;
-    let read = Atomics.load(this.ring, 1);
-    const avail = (write - read) >>> 0;
+    const avail = (write - this.at) >>> 0;
     if (this.buffering && avail >= this.rebufferThreshold) {
       this.buffering = false;
       this.fade = 0;
+      this.held = 0;
+      this.hold = 1;
+      this.level = Math.max(this.level, avail);
     }
-    for (let i = 0; i < left.length; ++i) {
-      if (!this.buffering && read !== write) {
-        const at = (read & mask) * 2;
-        const gain = this.fade < 64 ? (++this.fade / 64) : 1;
-        this.left = (this.samples[at] / 32768) * gain;
-        this.right = (this.samples[at + 1] / 32768) * gain;
-        read = (read + 1) >>> 0;
+    if (write !== this.seen) {
+      this.seen = write;
+      this.held = 0;
+    }
+    if (!this.buffering) {
+      this.level += (avail - this.level) * 0.03;
+      // The game says how much it wants waiting: more where it has run dry before
+      const low = Math.max(1632, Atomics.load(this.ring, 5) - 672);
+      if (this.level < low) this.debt += 0.55 * (1 - this.level / low) * count;
+      else this.debt *= 0.98;
+      const shortest = kJoin + count, dry = avail <= shortest;
+      if (!this.join && (dry || (this.debt >= shortest && --this.wait < 0))) {
+        this.wait = 3;
+        const likeness = this.search(shortest);
+        // The longer it has waited for a good place, the less good it need be
+        if (dry || likeness > 0.8 - 0.8 * (this.debt - shortest) / kLongest) {
+          this.join = kJoin;
+          this.debt = Math.max(this.debt - this.lag, -kLongest);
+          if (dry) {
+            if (!this.held) Atomics.add(this.ring, 4, 1);
+            this.held += this.lag;
+          }
+        }
+      }
+    }
+    for (let i = 0; i < count; ++i) {
+      if (!this.buffering) {
+        const at = (this.at & mask) * 2;
+        let l = this.samples[at], r = this.samples[at + 1];
+        this.at = (this.at + 1) >>> 0;
+        if (this.join) {
+          const back = ((at >> 1) - this.lag & mask) * 2, old = this.join / kJoin;
+          l = l * old + this.samples[back] * (1 - old);
+          r = r * old + this.samples[back + 1] * (1 - old);
+          if (!--this.join) this.at = (this.at - this.lag) >>> 0;
+        }
+        if (this.held > kHold) this.hold -= 1 / kHold;
+        else if (this.hold < 1) this.hold = Math.min(1, this.hold + 1 / 256);
+        const gain = (this.fade < 64 ? (++this.fade / 64) : 1) * this.hold / 32768;
+        if (this.hold <= 0) {
+          // Nothing came: what is left has been heard already
+          this.buffering = true;
+          this.join = 0;
+          this.debt = 0;
+          this.at = write;
+          Atomics.add(this.ring, 7, 1);
+        }
+        this.left = l * gain;
+        this.right = r * gain;
       } else {
-        if (!this.buffering && read === write) this.buffering = true;
         this.left *= 0.96;
         this.right *= 0.96;
       }
       left[i] = this.left;
       right[i] = this.right;
     }
-    Atomics.store(this.ring, 1, read);
+    Atomics.store(this.ring, 1, this.join ? this.at - this.lag : this.at);
+    Atomics.add(this.ring, 6, count);
     Atomics.store(this.ring, 3, 1);
     return true;
   }
@@ -1521,20 +1765,15 @@ async function startAudio() {
     outputChannelCount: [2],
     processorOptions: { buffer: Module.HEAPU8.buffer, base: Module._ps2web_audio_ring() },
   });
-  const limiter = audio.createDynamicsCompressor();
-  limiter.threshold.value = -3;
-  limiter.knee.value = 6;
-  limiter.ratio.value = 12;
-  limiter.attack.value = 0.002;
-  limiter.release.value = 0.08;
   gainNode = audio.createGain();
   gainNode.gain.value = muted ? 0 : volumeLevel;
-  node.connect(limiter);
-  limiter.connect(gainNode);
+  node.connect(gainNode);
   gainNode.connect(audio.destination);
   if (audio.state === 'suspended') audio.resume().catch(() => {});
-  const resumeAudio = () => { if (audio && audio.state === 'suspended') audio.resume().catch(() => {}); };
-  canvas.addEventListener('pointerdown', resumeAudio);
+  // Safari calls it 'interrupted' when a phone call or another app takes the sound
+  const resumeAudio = () => { if (audio && audio.state !== 'running' && audio.state !== 'closed') audio.resume().catch(() => {}); };
+  audio.addEventListener('statechange', () => { if (!document.hidden) resumeAudio(); });
+  window.addEventListener('pointerdown', resumeAudio);
   window.addEventListener('keydown', resumeAudio);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
@@ -1553,6 +1792,15 @@ async function acquireWakeLock() {
 }
 
 const keys = new Set();
+// A slider, box or list used with the mouse keeps the focus, and the game's keys would go to it
+let byPointer = false;
+window.addEventListener('pointerdown', () => { byPointer = true; }, true);
+window.addEventListener('keydown', () => { byPointer = false; }, true);
+for (const type of ['change', 'pointerup']) document.addEventListener(type, (e) => {
+  const used = e.target;
+  if (!Module.running || !byPointer || !(used.tagName === 'INPUT' || (type === 'change' && used.tagName === 'SELECT'))) return;
+  setTimeout(() => { if (document.activeElement === used) canvas.focus({ preventScroll: true }); });
+});
 const keyPresetSelect = document.getElementById('key-preset');
 const cmPresetSelect = document.getElementById('cm-preset');
 const invertYInput = document.getElementById('invert-y');
@@ -1571,6 +1819,7 @@ function syncPresetUI() {
   if (lk) lk.value = keyPreset;
   document.getElementById('cm-grid-modern').hidden = keyPreset !== 'modern';
   document.getElementById('cm-grid-classic').hidden = keyPreset !== 'classic';
+  document.getElementById('cm-fullscreen').hidden = keyPreset !== 'modern' || !(navigator.keyboard && navigator.keyboard.lock);
 }
 syncPresetUI();
 function setKeyPreset(v) {
@@ -1666,8 +1915,8 @@ canvas.addEventListener('wheel', (e) => {
 
 window.addEventListener('keydown', (e) => {
   if (e.target && (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT')) return;
-  // while the launcher is up, Enter and Space must still press its buttons
-  if (document.getElementById('overlay')) return;
+  // while the launcher or a window is up, Enter and Space must still press its buttons
+  if (document.getElementById('overlay') || !savesModal.hidden || !controlsModal.hidden || haltReason) return;
   if (e.code === 'KeyM' && !e.repeat && keyPreset === 'modern' && Module.running) {
     e.preventDefault();
     toggleMouseLook();
@@ -1740,6 +1989,10 @@ function pollPlayer(port, gamepad, own) {
       lx = axis(touchPad.x);
       ly = axis(touchPad.y);
     }
+    if (touchLook && Math.hypot(touchLook.x, touchLook.y) > 0.15) {
+      rx = axis(touchLook.x);
+      ry = axis(invertY ? -touchLook.y : touchLook.y);
+    }
   }
   const full = buttons;
   if (gamepad) {
@@ -1809,7 +2062,8 @@ function orderedPads() {
 function pollInput() {
   const pads = orderedPads();
   pollPlayer(0, pads[0] || null, true);
-  if (remotePlayer && performance.now() - remoteSeen > 3000) (guestLeaves.get(remotePlayer) || releaseRemote)(remotePlayer);
+  // silent, but maybe only for a moment: what is gone for good closes its connection
+  if (remotePlayer && performance.now() - remoteSeen > 3000) releaseRemote(remotePlayer);
   if (!remotePlayer) pollPlayer(1, pads[1] || null, false);
 }
 
@@ -1849,7 +2103,6 @@ function gathered(pc) {
 
 const inviteButton = document.getElementById('invite');
 let room = null, hostStream = null, remotePlayer = null, remoteSeen = 0;
-const guestLeaves = new Map();
 function inviteLink() {
   const url = new URL(location.href);
   url.search = '?join=' + room;
@@ -1882,6 +2135,8 @@ function streamTrack() {
   streamShape = aspect === '16:9' ? 16 / 9 : 4 / 3;
   return generator;
 }
+// Rooms need a server that passes messages between the two browsers, which scripts/serve.py does and a static host does not
+if (!guestRoom) fetch('room', { method: 'HEAD' }).then((r) => { inviteButton.hidden = r.status !== 204; }).catch(() => { inviteButton.hidden = true; });
 inviteButton.addEventListener('click', async () => {
   if (room) {
     copyInvite();
@@ -1890,11 +2145,13 @@ inviteButton.addEventListener('click', async () => {
   inviteButton.disabled = true;
   try {
     const r = await fetch('room', { method: 'POST' });
-    if (!r.ok) throw new Error('This server cannot make rooms. Serve the page with scripts/serve.py.');
+    if (!r.ok) throw new Error('Playing together is not available on this site. It needs the page served with scripts/serve.py.');
     room = (await r.json()).room;
-    const sound = audio.createMediaStreamDestination();
-    node.connect(sound);
-    hostStream = new MediaStream([streamTrack(), ...sound.stream.getAudioTracks()]);
+    if (!hostStream) {
+      const sound = audio.createMediaStreamDestination();
+      node.connect(sound);
+      hostStream = new MediaStream([streamTrack(), ...sound.stream.getAudioTracks()]);
+    }
     inviteButton.textContent = 'Room ' + room;
     inviteButton.title = 'Copy the invite link again';
     copyInvite();
@@ -1911,7 +2168,11 @@ async function hostRoom(code) {
     if (m.type === 'join' && typeof m.from === 'string' && !guests.has(m.from)) acceptGuest(code, m.from, guests).catch((e) => console.warn('[room] ' + e));
     else if (m.type === 'answer' && guests.has(m.from)) guests.get(m.from).setRemoteDescription({ type: 'answer', sdp: m.sdp }).catch((e) => console.warn('[room] ' + e));
   }
-  note('Room ' + code + ' has closed.');
+  // the server forgot the room; whoever has joined plays on
+  room = null;
+  inviteButton.textContent = 'Invite';
+  inviteButton.title = 'Make a room and copy a link that lets a friend watch and play as player 2';
+  note('Room ' + code + ' has closed. Choose Invite for a new one.');
 }
 async function acceptGuest(code, id, guests) {
   const pc = new RTCPeerConnection(rtcConfig);
@@ -1920,11 +2181,9 @@ async function acceptGuest(code, id, guests) {
   const channel = pc.createDataChannel('pad', { ordered: false, maxRetransmits: 0 });
   const leave = () => {
     guests.delete(id);
-    guestLeaves.delete(id);
     pc.close();
     releaseRemote(id);
   };
-  guestLeaves.set(id, leave);
   channel.onmessage = (e) => remoteInput(id, e.data);
   channel.onclose = leave;
   pc.addEventListener('connectionstatechange', () => {
@@ -2056,14 +2315,24 @@ async function startGuest() {
   pc.addEventListener('connectionstatechange', () => {
     if (pc.connectionState === 'connected') statusEl.textContent = 'Playing as player 2 in room ' + guestRoom;
     else if (pc.connectionState === 'failed') statusEl.textContent = 'Could not reach the host. Your networks may need a relay (TURN) server between them.';
-    else if (pc.connectionState === 'closed' || pc.connectionState === 'disconnected') statusEl.textContent = 'Lost the host.';
+    else if (pc.connectionState === 'disconnected') statusEl.textContent = 'The connection to the host is interrupted…';
+    else if (pc.connectionState === 'closed') statusEl.textContent = 'Lost the host.';
   });
+  const report = () => { if (channel && channel.readyState === 'open') channel.send(JSON.stringify(sent)); };
   const send = () => {
     pollPlayer(0, orderedPads()[0] || null, true);
-    if (channel && channel.readyState === 'open') channel.send(JSON.stringify(sent));
+    report();
     requestAnimationFrame(send);
   };
   requestAnimationFrame(send);
+  // a tab in the background draws no frames: let go of everything, but stay in the game
+  const away = () => {
+    if (!document.hidden) return;
+    Object.assign(sent, { b: 0, lx: 128, ly: 128, rx: 128, ry: 128 });
+    report();
+  };
+  document.addEventListener('visibilitychange', away);
+  setInterval(away, 1000);
   try {
     const messages = roomMessages(guestRoom, id);
     await roomSend(guestRoom, 'host', { type: 'join', from: id });
@@ -2073,7 +2342,11 @@ async function startGuest() {
       document.body.classList.toggle('wide', guestShape > 1.5);
       fitRemote();
       await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp });
-      await pc.setLocalDescription(await pc.createAnswer());
+      const answer = await pc.createAnswer();
+      // Unless the receiver asks for more, browsers send speech: one channel, few bits
+      const opus = /a=rtpmap:(\d+) opus\/48000/i.exec(answer.sdp);
+      if (opus) answer.sdp = answer.sdp.replace(new RegExp('(a=fmtp:' + opus[1] + ' [^\\r\\n]*)'), '$1;stereo=1;sprop-stereo=1;maxaveragebitrate=192000');
+      await pc.setLocalDescription(answer);
       await gathered(pc);
       await roomSend(guestRoom, 'host', { type: 'answer', from: id, sdp: pc.localDescription.sdp });
       return;
@@ -2126,13 +2399,24 @@ async function canPresent(power) {
   }
   probe.remove();
   const info = adapter.info || {};
-  const name = [info.vendor, info.architecture].filter(Boolean).join(' ') || (power || 'default');
+  const name = [info.vendor, info.architecture].filter(Boolean).join(' ') || 'ready';
   try { device.destroy(); } catch (e) {}
   return failed ? null : name;
 }
 
+// which browsers have what the page needs; on iPhones and iPads every browser is Safari underneath
+function browserAdvice() {
+  const agent = navigator.userAgent;
+  if (/iPhone|iPad|iPod/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1)) return 'It needs iOS or iPadOS 27 or later; other browsers on this device have the same limits as Safari.';
+  if (/Safari\//.test(agent) && !/Chrom(e|ium)\/|Android/.test(agent)) return 'Update to Safari 27 or later, or use a current Chrome or Edge.';
+  return 'Use a current Chrome or Edge, or Firefox 153 or later.';
+}
+
 function webgpuHelp(onCpu) {
   const firefox = navigator.userAgent.includes('Firefox/');
+  // the browser has WebGPU but no graphics card it wants to use with it
+  if (navigator.gpu && !onCpu && !isChromeOS && (firefox || !navigator.userAgent.includes('Linux')))
+    return 'WebGPU found no graphics card it can use here, so the game runs on the slow software renderer. Turn on hardware acceleration in the browser\'s settings, update the graphics driver and restart the browser.';
   const linux = navigator.userAgent.includes('Linux') && !navigator.userAgent.includes('Android') && !isChromeOS;
   const scheme = isEdge ? 'edge' : 'chrome';
   if (firefox) return 'WebGPU is turned off in this Firefox, so the game runs on the slow software renderer. Set `dom.webgpu.enabled` to true in `about:config` and reload.';
@@ -2141,7 +2425,7 @@ function webgpuHelp(onCpu) {
   if (linux && onCpu) return 'WebGPU runs on the CPU here, so the game is slow. Turn on `' + scheme + '://flags/#enable-vulkan` as well, then restart the browser.';
   if (linux) return 'WebGPU is turned off in this browser, so the game runs on the slow software renderer. Turn on `' + scheme + '://flags/#enable-unsafe-webgpu` and `' + scheme + '://flags/#enable-vulkan`, then restart the browser.';
   if (isEdge) return 'WebGPU is unavailable in this Edge profile. Enable `edge://flags/#enable-unsafe-webgpu` and hardware acceleration in Edge Settings, then restart.';
-  return 'This browser has no WebGPU, so the game runs on the slow software renderer. A current Chrome, Edge, or ChromeOS (121+) has everything it needs.';
+  return 'This browser has no WebGPU, so the game runs on the slow software renderer. ' + browserAdvice();
 }
 
 async function chooseGpu() {
@@ -2157,7 +2441,8 @@ async function chooseGpu() {
   }
   const info = adapter.info || {};
   if (info.isFallbackAdapter || info.architecture === 'swiftshader') Module.gpuHelp = webgpuHelp(true);
-  if (navigator.userAgent.includes('Firefox/')) {
+  // Firefox draws straight to the page on Windows; elsewhere that is untested
+  if (navigator.userAgent.includes('Firefox/') && !navigator.userAgent.includes('Windows')) {
     Module.presentCopy = true;
     return 'Firefox, frames copied to the page';
   }
@@ -2190,25 +2475,42 @@ const serverDiscUrl = params.get('disc') || 'disc.iso';
 const serverDiscProbe = (guestRoom || missing.length ? Promise.resolve(null) : fetch(serverDiscUrl, { method: 'HEAD', cache: 'no-store' }))
   .then((r) => (r && r.ok && !/^text\/html/i.test(r.headers.get('content-type') || '') ? Number(r.headers.get('content-length')) || 0 : 0))
   .catch(() => 0);
+// Filled in by whatever serves the page (scripts/web_version.py)
+const buildVersion = document.querySelector('meta[name="ps2web-version"]').content;
 var Module = {
   canvas,
+  locateFile: (name, base) => base + name + (buildVersion !== 'none' && /\.(wasm|data)$/.test(name) ? '?v=' + buildVersion : ''),
   arguments: ['/game/core.elf'].concat(params.has('arg') ? ['--arg', params.get('arg')] : [], aspect === '16:9' ? ['--widescreen'] : [], params.getAll('press').flatMap((p) => p.split(',').flatMap((x) => ['--press', x]))),
   discUrl: serverDiscUrl,
   stateUrl: params.get('state'),
   noSurface: params.has('nosurface'),
   noCard: params.has('nocard'),
   presentCopy: params.has('copy'),
+  // a crash on any thread ends up here, so the page never waits for a game that is gone
+  onAbort: (what) => Module.onHalt(what === 'OOM' ? 'the player ran out of memory' : 'the player crashed: ' + what),
   onHalt: (reason) => {
+    if (haltReason) return;
     if (statePending) {
       statePending.reject(new Error('The game stopped before the operation completed.'));
       statePending = null;
     }
     clearTimeout(noteTimer);
     noteTimer = 0;
+    if (!Module.runtimeReady) return loadFailed(reason);
     statusEl.textContent = 'Halted: ' + reason;
     statusEl.style.color = '#f66';
     haltReason = reason;
     reportButton.hidden = false;
+    // the line above is small, and out of sight in fullscreen
+    document.getElementById('halted-why').textContent = reason.charAt(0).toUpperCase() + reason.slice(1) + (/[.!?)]$/.test(reason) ? '' : '.');
+    document.getElementById('halted').hidden = false;
+    // nothing answers any more: no saving or loading, and no sound from threads that may still run
+    Module.running = false;
+    setStateBusy(stateBusy);
+    if (!savesModal.hidden) renderSaveSlots();
+    if (audio) audio.close().catch(() => {});
+    if (wakeLock) wakeLock.release().catch(() => {});
+    if (document.pointerLockElement) document.exitPointerLock();
   },
   onQuickState: (loading, success) => {
     if (!statePending || statePending.loading !== loading) return;
@@ -2232,10 +2534,11 @@ var Module = {
   setStatus: (text) => {
     const loaded = text && text.match(/\((\d+)\/(\d+)\)/);
     if (loaded && Number(loaded[2]) > 0) {
-      Module.loadFraction = Math.min(1, Number(loaded[1]) / Number(loaded[2]));
+      // most builds have next to nothing in this file, which then says nothing about the game's code
+      Module.loadFraction = Number(loaded[2]) > 1e6 ? Math.min(1, Number(loaded[1]) / Number(loaded[2])) : 0;
       if (Module.launcherReady) refreshLauncher();
     }
-    if (!text || Module.gpuInfo) return;
+    if (!text || Module.gpuInfo || loadError) return;
     const progress = text.match(/^Downloading data\.\.\. \((\d+)\/\d+\)/);
     statusEl.textContent = progress ? 'Downloading game data, ' + (Number(progress[1]) / 1048576).toFixed(1) + ' MB unpacked' : text;
   },
@@ -2250,10 +2553,19 @@ var Module = {
         FS.mkdir(CARD_DIR);
         FS.mount(IDBFS, {}, CARD_DIR);
         Module.addRunDependency('card');
-        FS.syncfs(true, (err) => {
-          if (err) console.warn('memory card: could not read browser storage', err);
+        // Browser storage can also hang. The game then starts without the card, which nothing overwrites.
+        let answered = false;
+        const read = (err) => {
+          if (answered) return;
+          answered = true;
+          if (err) {
+            console.warn('memory card: could not read browser storage', err);
+            cardUnreadable = true;
+          }
           Module.removeRunDependency('card');
-        });
+        };
+        setTimeout(() => read(new Error('no answer')), 10000);
+        FS.syncfs(true, read);
       } catch (e) {
         console.warn('memory card: browser storage is not available', e);
       }
@@ -2264,14 +2576,17 @@ var Module = {
     const probeServerState = params.get('state') ? Promise.resolve(false) : fetch('los_santos.state', { method: 'HEAD' }).then((r) => r.ok).catch(() => false);
     Promise.all([
       serverDiscProbe,
-      chooseGpu().catch((e) => 'GPU check failed: ' + e),
+      chooseGpu().catch((e) => {
+        Module.gpuHelp = 'The graphics check failed, so the game may run slowly or show no picture. Reload the page, and update the browser and the graphics driver if it stays this way.';
+        return 'graphics check failed: ' + e;
+      }),
       probeServerState,
     ]).then(([size, gpu, hasLsState]) => {
       Module.discSize = size;
       Module.gpuInfo = gpu;
       Module.hasLosSantosState = !!hasLsState;
       showGpuBadge(gpu);
-      if (Module.gpuHelp && !missing.length) setHelp(Module.gpuHelp);
+      if (Module.gpuHelp && !missing.length && !loadError) setHelp(Module.gpuHelp);
       statusEl.textContent = discStatus() + ', ' + gpu;
       refreshLauncher();
       Module.removeRunDependency('disc');
@@ -2286,7 +2601,7 @@ var Module = {
                : 'The disc stopped streaming from the server (' + (error && error.message ? error.message : 'network error') + ').');
   },
   audioQueuedMs: () => Module._ps2web_audio_queued_ms(),
-  ps2CardSaved: () => storeCard(),
+  ps2CardSaved: () => { if (!cardImport) storeCard(); },
   onFrame: () => {
     pollInput();
     ++frames;
@@ -2317,6 +2632,7 @@ var Module = {
 };
 
 function showGpuBadge(info) {
+  if (missing.length) return; // the badge already says why the game cannot start
   const badge = document.getElementById('l-gpu-badge');
   const direct = /^GPU /.test(info) && !/cannot draw/.test(info);
   let text = info, kind = 'warn';
@@ -2338,6 +2654,17 @@ function rebuildArgs() {
   );
 }
 
+// The game's code did not arrive or could not be made ready: say so and offer another try
+let loadError = '';
+function loadFailed(reason) {
+  if (loadError || Module.runtimeReady || guestRoom || missing.length) return;
+  loadError = String(reason);
+  statusEl.textContent = 'The game could not be loaded: ' + loadError;
+  statusEl.style.color = '#f66';
+  setHelp(/memory|OOM/i.test(loadError) ? 'There is not enough free memory for the game. Close other tabs and programs, then try again.'
+        : 'The game could not be loaded. Check your internet connection and try again.');
+  if (Module.launcherReady) refreshLauncher();
+}
 // fills the help note; strings in backticks are shown as code
 function setHelp(text) {
   const help = document.getElementById('help');
@@ -2361,7 +2688,7 @@ if (missing.length) {
     document.getElementById('l-gpu-badge').textContent = 'Not cross-origin isolated';
     document.getElementById('start').textContent = 'Cannot start from this address';
   } else {
-    setHelp('This browser cannot run the game: it lacks ' + missing.join(', ') + '. A current Chrome or Edge has everything it needs.');
+    setHelp('This browser cannot run the game: it lacks ' + missing.join(', ') + '. ' + browserAdvice());
     document.getElementById('l-gpu-badge').textContent = 'Browser not supported';
     document.getElementById('start').textContent = 'Browser not supported';
   }
@@ -2413,7 +2740,7 @@ async function refreshLauncherSaves() {
   const slots = await listAllSlots();
   let best = null, bestIdx = -1;
   slots.forEach((rec, idx) => {
-    if (rec && rec.bytes && (!best || (rec.savedAt || 0) > (best.savedAt || 0))) {
+    if (rec && (!best || (rec.savedAt || 0) > (best.savedAt || 0))) {
       best = rec;
       bestIdx = idx;
     }
@@ -2449,7 +2776,7 @@ function updatePadBanner() {
   const el = document.getElementById('l-pad-status');
   if (!el) return;
   if (pads.length) el.textContent = 'Gamepad connected: ' + (pads[0].id.replace(/\s*\(.*$/, '').trim().slice(0, 40) || 'controller ' + (pads[0].index + 1));
-  else if (document.body.classList.contains('touch')) el.textContent = 'On-screen controls ready · gamepads work too';
+  else if (document.body.classList.contains('touch')) el.textContent = 'Drag the picture to look around · gamepads work too';
   else el.textContent = 'Keyboard ready · press a button on a gamepad to use it';
 }
 window.addEventListener('gamepadconnected', updatePadBanner);
@@ -2582,6 +2909,15 @@ function refreshLauncher() {
   }
   isoTitle.title = isoTitle.scrollWidth > isoTitle.clientWidth ? isoTitle.textContent : '';
   const canStart = !!Module.runtimeReady && hasDisc && check === 'ok';
+  if (loadError) {
+    startBtn.classList.add('btn-primary');
+    startBtn.classList.remove('btn-secondary');
+    startBtn.disabled = false;
+    startBtn.textContent = 'Try again';
+    startStateBtn.hidden = true;
+    lResumeCard.hidden = true;
+    return;
+  }
   // with a save to continue from, Continue is the main action and starting over is the secondary one
   const preferResume = canStart && !!latestBrowserSave && !Module.stateBytes && !Module.stateUrl;
   startBtn.classList.toggle('btn-primary', !preferResume);
@@ -2685,8 +3021,18 @@ async function restoreUnpackedDisc() {
 }
 Module.launcherReady = true;
 if (!guestRoom && !missing.length) restoreUnpackedDisc();
+// A crash of the thread that draws arrives as a rejected promise, one of any other thread as an error
+function crashed(error, message) {
+  const text = String((error && error.message) || message || error || '');
+  if (!Module.runtimeReady && (error instanceof RangeError || error instanceof WebAssembly.RuntimeError || error instanceof WebAssembly.CompileError || error instanceof WebAssembly.LinkError)) return loadFailed(text);
+  if (!Module.running || !(error instanceof WebAssembly.RuntimeError || /RuntimeError|Aborted|call stack|recursion/.test(text))) return;
+  Module.onHalt('the player crashed: ' + text.replace(/^Uncaught /, ''));
+}
+window.addEventListener('error', (e) => crashed(e.error, e.message));
+window.addEventListener('unhandledrejection', (e) => crashed(e.reason));
 window.addEventListener('beforeunload', (e) => {
-  if (discBusy && discBusy.progress) e.preventDefault();
+  // Ctrl still held means a shortcut such as Ctrl+W did this, meant as fire and walk
+  if ((discBusy && discBusy.progress) || cardTimer || cardWriting || (Module.running && keys.has('ControlLeft'))) e.preventDefault();
 });
 
 isoForget.addEventListener('click', async (e) => {
@@ -2717,10 +3063,12 @@ isoInput.addEventListener('change', () => { const f = DiscSource.pickFromList(is
 
 function takeStateFile(f) {
   f.arrayBuffer().then((buf) => {
-    Module.stateBytes = new Uint8Array(buf);
+    const bytes = new Uint8Array(buf), problem = stateProblem(bytes);
+    if (problem) return note(problem);
+    Module.stateBytes = bytes;
     Module.stateFileName = f.name;
     refreshLauncher();
-  });
+  }).catch((error) => note('Cannot read ' + f.name + ': ' + error.message));
 }
 // files dropped anywhere on the launcher are taken, and a drop anywhere else never navigates away from a running game
 let dragDepth = 0;
@@ -2780,28 +3128,49 @@ async function launchGame(overrideStateUrl) {
   }
   canvas.focus();
   fitCanvas();
-  await startAudio();
+  try {
+    await startAudio();
+  } catch (error) {
+    // no sound device, or a browser that refuses one: the game plays on without
+    console.warn('sound could not be started', error);
+    if (audio) audio.close().catch(() => {});
+    audio = node = gainNode = null;
+  }
+  clearTimeout(noteTimer);
+  noteTimer = 0;
   statusEl.textContent = 'Running, ' + Module.gpuInfo;
   Module.running = true;
   acquireWakeLock();
   setStateBusy(false);
-  inviteButton.disabled = false;
+  inviteButton.disabled = !audio;
+  if (!audio) note('This browser could not start any sound, so the game plays without it.');
   Module.callMain(Module.arguments);
 }
 
-startBtn.addEventListener('click', () => launchGame(null));
+startBtn.addEventListener('click', () => {
+  if (loadError) location.reload();
+  else launchGame(null);
+});
 startStateBtn.addEventListener('click', () => launchGame('los_santos.state'));
 lContinueBtn.addEventListener('click', () => {
-  if (!latestBrowserSave) return;
-  Module.stateBytes = latestBrowserSave.rec.bytes;
-  Module.stateFileName = SLOT_NAMES[latestBrowserSave.idx];
-  launchGame(null);
+  if (!latestBrowserSave || lContinueBtn.disabled) return;
+  const slot = latestBrowserSave.idx;
+  lContinueBtn.disabled = true;
+  readSave(slot).then((record) => {
+    Module.stateBytes = record.bytes;
+    Module.stateFileName = SLOT_NAMES[slot];
+    return launchGame(null);
+  }).catch((error) => {
+    note(error.message);
+    refreshLauncher();
+  });
 });
 
 if (!guestRoom) {
   const engine = document.createElement('script');
   engine.src = document.getElementById('engine').content.querySelector('script').getAttribute('src');
   engine.async = true;
+  engine.addEventListener('error', () => loadFailed('the player\'s script did not arrive'));
   document.body.appendChild(engine);
 }
 </script>

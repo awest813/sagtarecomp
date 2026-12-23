@@ -27,6 +27,8 @@ struct Snr2Module {
     std::uint32_t base{};
     std::uint32_t code_begin{};
     std::uint32_t code_end{};
+    std::uint32_t init_begin{};
+    std::uint32_t init_end{};
     Links links;
     std::vector<std::uint32_t> seeds;
     std::vector<std::uint32_t> host_seeds;

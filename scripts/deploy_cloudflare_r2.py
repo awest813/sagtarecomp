@@ -18,6 +18,9 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+
+from web_version import stamped_page, version_of
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MIME = {
@@ -80,18 +83,27 @@ def main():
     if r.returncode != 0:
         print("(Bucket may already exist — continuing with uploads)")
 
-    for name in files:
-        src = os.path.join(build_dir, name)
-        ext = os.path.splitext(name)[1]
-        size_mb = os.path.getsize(src) / (1024 * 1024)
-        print(f"Uploading {name} ({size_mb:.2f} MB) -> r2://{args.bucket}/{name}")
-        run([
-            "npx", "wrangler", "r2", "object", "put",
-            f"{args.bucket}/{name}",
-            "--file", src,
-            "--content-type", MIME.get(ext, "application/octet-stream"),
-            "--remote",
-        ])
+    # The version goes first, so that pages of the build before are not given a mix of both
+    # (worker/index.js), and the page last, once everything it asks for is there
+    files = ["version.txt"] + sorted(files, key=lambda name: name == "ps2web.html")
+    version = version_of(build_dir)
+    with tempfile.TemporaryDirectory() as made:
+        contents = {"version.txt": version.encode(), "ps2web.html": stamped_page(build_dir, version)}
+        for name, content in contents.items():
+            with open(os.path.join(made, name), "wb") as f:
+                f.write(content)
+        for name in files:
+            src = os.path.join(made if name in contents else build_dir, name)
+            ext = os.path.splitext(name)[1]
+            size_mb = os.path.getsize(src) / (1024 * 1024)
+            print(f"Uploading {name} ({size_mb:.2f} MB) -> r2://{args.bucket}/{name}")
+            run([
+                "npx", "wrangler", "r2", "object", "put",
+                f"{args.bucket}/{name}",
+                "--file", src,
+                "--content-type", MIME.get(ext, "application/octet-stream"),
+                "--remote",
+            ])
 
     if not args.skip_deploy:
         print("Deploying Cloudflare Worker with R2 binding (wrangler.r2.jsonc)...")

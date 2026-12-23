@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 
@@ -116,7 +117,10 @@ bool read(std::uint32_t sector, std::uint32_t count, void *out) {
 }
 
 bool ready(std::uint32_t sector, std::uint32_t count) {
-    return !g_probe || g_probe(static_cast<std::uint64_t>(sector) * kSector, static_cast<std::size_t>(count) * kSector);
+    // PS2_DISC_EXACT holds the machine up for data still on its way instead of making
+    // the game wait, so a browser run repeats a native one exactly.
+    static const bool exact = std::getenv("PS2_DISC_EXACT") != nullptr;
+    return !g_probe || g_probe(static_cast<std::uint64_t>(sector) * kSector, static_cast<std::size_t>(count) * kSector) || exact;
 }
 
 std::optional<Entry> find(const std::string &raw) {

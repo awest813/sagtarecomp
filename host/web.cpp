@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -59,6 +60,85 @@ EM_JS(void, ps2web_fetch, (const char *url, double offset, int size, void *out, 
         });
 });
 
+// Workers read the disc straight into the game's memory. Through the page's own
+// thread every chunk would wait for whatever is being drawn. Where workers
+// cannot start, service_disc() still reads from the page.
+EM_JS(void, ps2web_start_disc, (const char *url, void *slots, int count, int stride, int chunk, void *work), {
+    if (Module.noDiscWorker) return;
+    const serve = () => {
+        onmessage = (event) => {
+            const {buffer, file, url, slots, count, stride, chunk, work} = event.data;
+            const words = new Int32Array(buffer), bytes = new Uint8Array(buffer);
+            const reader = file ? new FileReaderSync() : null;
+            const read = (offset, size) => {
+                if (reader) return new Uint8Array(reader.readAsArrayBuffer(file.slice(offset, offset + size)));
+                const request = new XMLHttpRequest();
+                request.open('GET', url, false);
+                request.responseType = 'arraybuffer';
+                request.setRequestHeader('Range', 'bytes=' + offset + '-' + (offset + size - 1));
+                request.send();
+                if (request.status !== 206 && request.status !== 200) throw new Error('status ' + request.status);
+                const all = new Uint8Array(request.response);
+                return request.status === 200 ? all.subarray(offset, offset + size) : all;
+            };
+            Atomics.add(words, work + 1, 1);
+            for (;;) {
+                const seen = Atomics.load(words, work);
+                let slot = -1;
+                let first = 0;
+                for (let i = 0; i < count; ++i) {
+                    const at = slots + i * stride;
+                    if (Atomics.load(words, at) !== 1) continue;
+                    const order = Atomics.load(words, at + 4) >>> 0;
+                    if (slot < 0 || order < first) {
+                        slot = at;
+                        first = order;
+                    }
+                }
+                if (slot < 0) {
+                    Atomics.wait(words, work, seen);
+                    continue;
+                }
+                if (Atomics.compareExchange(words, slot, 1, 2) !== 1) continue;
+                let state = 3;
+                try {
+                    const size = words[slot + 2] >>> 0;
+                    const got = read((words[slot + 1] >>> 0) * chunk, size);
+                    if (got.length < size) throw new Error('short read');
+                    bytes.set(got.subarray(0, size), words[slot + 3] >>> 0);
+                } catch (error) {
+                    state = 4;
+                    postMessage(String(error));
+                }
+                Atomics.store(words, slot, state);
+                Atomics.notify(words, slot);
+            }
+        };
+    };
+    try {
+        const local = !!Module.discFile;
+        const source = URL.createObjectURL(new Blob(['(' + serve + ')()'], {type: 'text/javascript'}));
+        const setup = {
+            buffer: HEAPU8.buffer, file: Module.discFile || null, url: local ? null : new URL(UTF8ToString(url), document.baseURI).href,
+            slots: slots >>> 2, count, stride: stride >>> 2, chunk, work: work >>> 2
+        };
+        Module.discWorkers = [];
+        // A server answers several requests at once
+        for (let i = 0; i < (local ? 2 : 4); ++i) {
+            const worker = new Worker(source);
+            worker.onmessage = (event) => {
+                console.warn('disc read failed', event.data);
+                if (Module.onDiscReadError) Module.onDiscReadError(new Error(event.data), local);
+            };
+            worker.onerror = (event) => console.warn('disc worker', event.message);
+            worker.postMessage(setup);
+            Module.discWorkers.push(worker);
+        }
+    } catch (error) {
+        console.warn('no disc workers', error);
+    }
+});
+
 EM_JS(int, ps2web_save_program, (const char *name, const std::uint8_t *code, int size), {
     try {
         const xhr = new XMLHttpRequest();
@@ -82,13 +162,17 @@ EM_JS(int, ps2web_save_entry, (const char *token), {
 });
 
 EM_JS(double, ps2web_disc_size, (), { return Module.discFile ? Module.discFile.size : (Module.discSize || 0); });
+// A save picked on the page exists only there: the emulation's thread has a Module of its own, so the page's copies it over
+EM_JS(double, ps2web_state_size, (), { return Module.stateBytes ? Module.stateBytes.length : 0; });
+EM_JS(void, ps2web_state_take, (std::uint8_t *out), {
+    HEAPU8.set(Module.stateBytes, out);
+    Module.stateBytes = null;
+});
 EM_JS(char *, ps2web_state_url, (), {
-    if (Module.stateBytes) return stringToNewUTF8('local://state');
     return Module.stateUrl ? stringToNewUTF8(new URL(Module.stateUrl, location.href).href) : 0;
 });
 EM_JS(double, ps2web_url_size, (const char *url), {
     const u = UTF8ToString(url);
-    if (u === 'local://state' && Module.stateBytes) return Module.stateBytes.length;
     try {
         const xhr = new XMLHttpRequest();
         xhr.open('HEAD', u, false);
@@ -100,11 +184,6 @@ EM_JS(double, ps2web_url_size, (const char *url), {
 });
 EM_JS(double, ps2web_url_read, (const char *url, std::uint8_t *out, double size), {
     const u = UTF8ToString(url);
-    if (u === 'local://state' && Module.stateBytes) {
-        const bytes = Module.stateBytes;
-        HEAPU8.set(bytes.subarray(0, Math.min(bytes.length, size)), out);
-        return bytes.length;
-    }
     try {
         const xhr = new XMLHttpRequest();
         xhr.open('GET', u, false);
@@ -131,7 +210,25 @@ EM_JS(void, ps2web_frame_done, (), {
         };
     }
     Module.shownPending = true;
-    requestAnimationFrame(() => Module.shownChannel.port2.postMessage(0));
+    // A page that is hidden or covered gets few animation frames or none. The
+    // game must not wait for those: its sound, which paces it too, would stutter.
+    const kLate = 50;
+    const shown = () => Module.shownChannel.port2.postMessage(0);
+    if (!Module.shownAsked) {
+        const asked = Module.shownAsked = performance.now();
+        requestAnimationFrame(() => {
+            Module.shownAsked = 0;
+            Module.shownLate = performance.now() - asked > kLate;
+            shown();
+        });
+        if (!document.hidden && !Module.shownLate)
+            setTimeout(() => {
+                if (Module.shownAsked !== asked) return;
+                Module.shownLate = true;
+                shown();
+            }, kLate);
+    }
+    if (document.hidden || Module.shownLate) shown();
     if (Module.onFrame) Module.onFrame();
 });
 EM_ASYNC_JS(void, ps2web_wait_shown, (), {
@@ -179,25 +276,39 @@ constexpr std::uint32_t kAudioFrames = 1u << 14;
 
 enum : std::uint32_t { kEmpty, kWanted, kLoading, kReady, kFailed };
 
+// The disc workers read the first five words
 struct Slot {
     std::atomic<std::uint32_t> state{kEmpty};
-    std::uint64_t index = 0, used = 0;
-    std::uint32_t size = 0;
+    std::uint32_t index = 0, size = 0;
     std::uint8_t *data = nullptr;
+    std::atomic<std::uint32_t> order{0};
+    std::uint64_t used = 0;
+    double asked = 0.0, failed = 0.0;
 };
+static_assert(offsetof(Slot, index) == 4 && offsetof(Slot, size) == 8 && offsetof(Slot, data) == 12 && offsetof(Slot, order) == 16 && sizeof(Slot) % 4 == 0);
+constexpr std::uint32_t kAhead = 1u << 31;
 
 struct AudioRing {
     std::atomic<std::uint32_t> write{0}, read{0};
     std::uint32_t capacity = kAudioFrames;
     std::atomic<std::uint32_t> active{0};
+    std::atomic<std::uint32_t> gaps{0};    // times the queue ran dry
+    std::atomic<std::uint32_t> target{0};  // frames the game likes to keep waiting
+    std::atomic<std::uint32_t> played{0};  // frames the sound device took, silent ones too
+    std::atomic<std::uint32_t> silences{0}; // times a dry queue was heard as silence
     std::int16_t samples[kAudioFrames * 2];
 };
+static_assert(offsetof(AudioRing, samples) == 32);
 
 AudioRing g_audio;
 Slot g_slots[kSlots];
 std::uint64_t g_disc_size = 0, g_use_clock = 0, g_last_chunk = ~0ull, g_run = 0;
 char *g_disc_url = nullptr;
+std::atomic<std::uint32_t> g_disc_work[2]; // counts requests, and the workers that answer them
+std::atomic<double> g_disc_waits{0.0}, g_disc_waited{0.0}, g_disc_longest{0.0};
 char *g_state_url = nullptr;
+std::vector<std::uint8_t> g_state;  // picked on the page
+std::atomic<bool> g_past_end{false};
 
 Slot *find_slot(std::uint64_t index) {
     for (Slot &s : g_slots)
@@ -205,9 +316,24 @@ Slot *find_slot(std::uint64_t index) {
     return nullptr;
 }
 
-Slot *want(std::uint64_t index) {
+void request(Slot &s) {
+    s.failed = 0.0;
+    s.state.store(kWanted, std::memory_order_release);
+    g_disc_work[0].fetch_add(1);
+    if (g_disc_work[1].load()) emscripten_futex_wake(&g_disc_work[0], 1);
+    else ps2::wake_render_thread();
+}
+
+// Chunks the game waits for go before those it may want later
+Slot *want(std::uint64_t index, bool ahead = false) {
     if (index * kChunk >= g_disc_size) return nullptr;
-    if (Slot *s = find_slot(index)) return s;
+    if (Slot *s = find_slot(index)) {
+        if (!ahead && s->order.load() & kAhead) {
+            s->order.store(static_cast<std::uint32_t>(++g_use_clock) & ~kAhead);
+            if (s->state.load(std::memory_order_acquire) != kReady) s->asked = emscripten_get_now();
+        }
+        return s;
+    }
     Slot *victim = nullptr;
     for (Slot &s : g_slots) {
         const std::uint32_t state = s.state.load(std::memory_order_acquire);
@@ -219,12 +345,22 @@ Slot *want(std::uint64_t index) {
     }
     if (!victim) return nullptr;
     if (!victim->data) victim->data = new std::uint8_t[kChunk];
-    victim->index = index;
+    victim->index = static_cast<std::uint32_t>(index);
     victim->size = static_cast<std::uint32_t>(std::min<std::uint64_t>(kChunk, g_disc_size - index * kChunk));
     victim->used = ++g_use_clock;
-    victim->state.store(kWanted, std::memory_order_release);
-    ps2::wake_render_thread();
+    victim->order.store((static_cast<std::uint32_t>(g_use_clock) & ~kAhead) | (ahead ? kAhead : 0u));
+    victim->asked = ahead ? 0.0 : emscripten_get_now();
+    request(*victim);
     return victim;
+}
+
+void arrived(Slot &s) {
+    if (s.asked == 0.0) return;
+    const double took = emscripten_get_now() - s.asked;
+    s.asked = 0.0;
+    g_disc_waits.store(g_disc_waits.load() + 1.0);
+    g_disc_waited.store(g_disc_waited.load() + took);
+    g_disc_longest.store(std::max(g_disc_longest.load(), took));
 }
 
 void advance(std::uint64_t index) {
@@ -234,7 +370,7 @@ void advance(std::uint64_t index) {
 }
 
 void read_ahead(std::uint64_t index) {
-    for (std::uint64_t k = 1; k <= std::min(g_run * 2, kReadAhead); ++k) want(index + k);
+    for (std::uint64_t k = 1; k <= std::min(g_run * 2, kReadAhead); ++k) want(index + k, true);
 }
 
 const Slot *chunk(std::uint64_t index) {
@@ -246,26 +382,34 @@ const Slot *chunk(std::uint64_t index) {
             emscripten_futex_wait(&s->state, state, INFINITY);
         if (s->state.load() == kReady) {
             s->used = ++g_use_clock;
+            arrived(*s);
             return s;
         }
         usleep(100000);
-        s->state.store(kWanted, std::memory_order_release);
-        ps2::wake_render_thread();
+        request(*s);
     }
     return nullptr;
 }
 
 bool disc_ready(std::uint64_t offset, std::size_t size) {
     if (!size) return true;
-    const std::uint64_t last = (offset + size - 1) / kChunk;
+    // What lies past the end never arrives; read_disc() stops there
+    if (offset >= g_disc_size) {
+        g_past_end.store(true);
+        return true;
+    }
+    const std::uint64_t last = (std::min<std::uint64_t>(offset + size, g_disc_size) - 1) / kChunk;
     bool ready = true;
     for (std::uint64_t index = offset / kChunk; index <= last; ++index) {
         Slot *s = want(index);
-        if (s && s->state.load(std::memory_order_acquire) == kFailed) {
-            s->state.store(kWanted, std::memory_order_release);
-            ps2::wake_render_thread();
+        const std::uint32_t state = s ? s->state.load(std::memory_order_acquire) : kEmpty;
+        if (state == kReady) arrived(*s);
+        if (state == kFailed) {
+            const double now = emscripten_get_now();
+            if (s->failed == 0.0) s->failed = now;
+            else if (now - s->failed > 100.0) request(*s);
         }
-        ready = ready && s && s->state.load(std::memory_order_acquire) == kReady;
+        ready = ready && state == kReady;
         advance(index);
     }
     read_ahead(std::max(last, g_last_chunk));
@@ -288,14 +432,49 @@ std::size_t read_disc(std::uint64_t offset, void *out, std::size_t size) {
 }
 
 void service_disc() {
+    if (g_disc_work[1].load()) return;
     for (Slot &s : g_slots) {
         std::uint32_t expected = kWanted;
         if (s.state.compare_exchange_strong(expected, kLoading, std::memory_order_acq_rel))
-            ps2web_fetch(g_disc_url, static_cast<double>(s.index * kChunk), static_cast<int>(s.size), s.data, &s.state);
+            ps2web_fetch(g_disc_url, static_cast<double>(s.index) * kChunk, static_cast<int>(s.size), s.data, &s.state);
     }
 }
 
+// The browser may stop the sound device at any time: a phone call, unplugged
+// headphones. Nothing plays the queue then, so nothing may wait for it.
+bool g_audio_stopped = false;
+
+void watch_audio(double now) {
+    static std::uint32_t last_played = 0;
+    static double last_moved = 0.0;
+    const std::uint32_t played = g_audio.played.load(std::memory_order_acquire);
+    if (played != last_played || last_moved == 0.0) last_moved = now;
+    last_played = played;
+    g_audio_stopped = now - last_moved > 150.0;
+}
+
+// Without a real sound device the browser plays to a clock of its own, which can
+// run at two thirds of the speed. The game must not turn into slow motion with it.
+bool g_audio_slow = false;
+
+double audio_queued_ms() { return static_cast<double>(g_audio.write.load() - g_audio.read.load()) / 48.0; }
+
+void watch_clock(double now) {
+    static double from = 0.0;
+    static std::uint32_t at = 0;
+    const std::uint32_t played = g_audio.played.load(std::memory_order_acquire);
+    const double took = now - from;
+    if (took < 1500.0) return;
+    const double rate = static_cast<double>(played - at) / 48.0 / took;
+    g_audio_slow = took < 3000.0 && rate < (g_audio_slow ? 0.93 : 0.85);
+    from = now;
+    at = played;
+}
+
+bool audio_plays() { return g_audio.active.load() && !g_audio_stopped; }
+
 void push_audio(const std::int16_t *samples, std::size_t frames) {
+    if (g_audio_stopped || (g_audio_slow && audio_queued_ms() > 76.0)) return;
     std::uint32_t write = g_audio.write.load(std::memory_order_relaxed);
     const std::uint32_t read = g_audio.read.load(std::memory_order_acquire);
     for (std::size_t i = 0; i < frames && write - read < kAudioFrames; ++i, ++write) {
@@ -306,7 +485,24 @@ void push_audio(const std::int16_t *samples, std::size_t frames) {
     g_audio.write.store(write, std::memory_order_release);
 }
 
-double audio_queued_ms() { return static_cast<double>(g_audio.write.load() - g_audio.read.load()) / 48.0; }
+// How much sound to keep ready. Every gap asks for more, and calm play gives it
+// back, so that only machines that need the delay have it.
+double g_audio_target = 48.0;
+
+void adapt_audio(double now) {
+    static std::uint32_t seen = 0;
+    static double changed = 0.0;
+    const std::uint32_t gaps = g_audio.gaps.load();
+    if (gaps != seen) {
+        if (now - changed > 250.0) g_audio_target = std::min(g_audio_target + 16.0, 112.0);
+        seen = gaps;
+        changed = now;
+    } else if (g_audio_target > 48.0 && now - changed > 10000.0) {
+        g_audio_target -= 8.0;
+        changed = now;
+    }
+    g_audio.target.store(static_cast<std::uint32_t>(g_audio_target * 48.0));
+}
 
 double g_next_frame = 0.0;
 std::atomic<double> g_emulation_idle{0.0}, g_render_idle{0.0};
@@ -317,19 +513,27 @@ void pace() {
     const double now = emscripten_get_now();
     if (g_next_frame == 0.0 || now - g_next_frame > 150.0) g_next_frame = now;
     double period = base_period;
-    if (g_audio.active.load()) {
+    watch_audio(now);
+    if (audio_plays()) watch_clock(now);
+    const bool follow = audio_plays() && !g_audio_slow;
+    if (follow) {
+        adapt_audio(now);
         const double q = audio_queued_ms();
-        // Gentle audio-clock PLL around a 48 ms target for steady VBlank cadence and low latency.
-        period = base_period + std::clamp((q - 48.0) * 0.08, -1.5, 2.5);
+        // Gentle audio-clock PLL around the target for steady VBlank cadence and low latency.
+        period = base_period + std::clamp((q - g_audio_target) * 0.08, -1.5, 2.5);
     }
     g_next_frame += period;
     if (g_next_frame > now) usleep(static_cast<useconds_t>((g_next_frame - now) * 1000.0));
-    if (g_audio.active.load()) {
-        while (audio_queued_ms() > 76.0) usleep(1000);
+    while (follow && audio_plays() && audio_queued_ms() > g_audio_target + 28.0) {
+        usleep(1000);
+        watch_audio(emscripten_get_now());
     }
 }
 
+std::atomic<bool> g_device_lost{false};
+
 void on_vblank() {
+    if (g_device_lost.load(std::memory_order_relaxed)) ps2::halt("the graphics device was lost");
     const double start = emscripten_get_now();
     pace();
     g_emulation_idle.store(g_emulation_idle.load() + emscripten_get_now() - start);
@@ -339,6 +543,16 @@ struct Launch {
     std::vector<std::string> args;
 };
 
+// The page's handler lives on its own thread, not on the emulation's
+void tell_halted(const std::string &reason) {
+    static std::string text;
+    text = reason;
+    if (g_past_end.load()) text += " (the game read past the end of the disc image, which seems to be cut short)";
+    MAIN_THREAD_ASYNC_EM_ASM({
+        if (Module.onHalt) Module.onHalt(UTF8ToString($0));
+    }, text.c_str());
+}
+
 void *emulate(void *data) {
     const Launch &launch = *static_cast<const Launch *>(data);
     if (g_disc_size && !ps2::disc::open("disc", g_disc_size, read_disc, disc_ready)) std::fprintf(stderr, "[web] cannot read the disc image\n");
@@ -346,22 +560,26 @@ void *emulate(void *data) {
     ps2::load_patches("/game/patches.txt");
     if (!ps2::load_elf("/game/core.elf", entry)) {
         std::fprintf(stderr, "cannot load the game executable\n");
+        tell_halted("cannot load the game executable");
         return nullptr;
     }
     ps2::boot(entry, launch.args);
-    if (g_state_url) {
-        const double size = ps2web_url_size(g_state_url);
-        std::vector<std::uint8_t> data(static_cast<std::size_t>(size));
-        if (size <= 0 || ps2web_url_read(g_state_url, data.data(), size) != size || !ps2::load_state(data.data(), data.size())) {
-            std::fprintf(stderr, "[web] cannot load the state %s\n", g_state_url);
+    if (!g_state.empty() || g_state_url) {
+        std::vector<std::uint8_t> data = std::move(g_state);
+        bool whole = !data.empty();
+        if (!whole) {
+            const double size = ps2web_url_size(g_state_url);
+            data.resize(static_cast<std::size_t>(size));
+            whole = size > 0 && ps2web_url_read(g_state_url, data.data(), size) == size;
+        }
+        if (!whole || !ps2::load_state(data.data(), data.size())) {
+            std::fprintf(stderr, "[web] cannot load the state %s\n", whole ? "" : g_state_url);
+            tell_halted("cannot load the saved state");
             return nullptr;
         }
     }
     ps2::run();
-    EM_ASM({
-        if (typeof Module.onHalt === 'function')
-            Module.onHalt(UTF8ToString($0));
-    }, ps2::halt_reason().c_str());
+    tell_halted(ps2::halt_reason());
     return nullptr;
 }
 
@@ -407,6 +625,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_frames() { return static_cast<doub
 extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_primitives() { return static_cast<double>(ps2::primitives_drawn()); }
 extern "C" EMSCRIPTEN_KEEPALIVE void *ps2web_audio_ring() { return &g_audio; }
 extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_audio_queued_ms() { return audio_queued_ms(); }
+extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_audio_gaps() { return static_cast<double>(g_audio.gaps.load()); }
+extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_disc_waits(int which) { return which == 0 ? g_disc_waits.load() : which == 1 ? g_disc_waited.load() : g_disc_longest.load(); }
 extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_vu_interpreted() { return static_cast<double>(ps2::vu1_interpreted_calls()); }
 extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_idle_ms(int which) {
     if (which == 2) return ps2::vu_thread_idle_ms();
@@ -440,12 +660,24 @@ int main(int argc, char **argv) {
     g_disc_size = static_cast<std::uint64_t>(ps2web_disc_size());
     g_disc_url = ps2web_disc_url();
     g_state_url = ps2web_state_url();
+    if (const double size = ps2web_state_size(); size > 0) {
+        g_state.resize(static_cast<std::size_t>(size));
+        ps2web_state_take(g_state.data());
+    }
+    if (g_disc_size) ps2web_start_disc(g_disc_url, g_slots, static_cast<int>(kSlots), static_cast<int>(sizeof(Slot)), static_cast<int>(kChunk), g_disc_work);
     ps2::g_options.on_vblank = on_vblank;
+    // The page is told at once, for the emulation may be waiting for a picture that never comes
+    ps2::g_options.on_device_lost = [] {
+        g_device_lost.store(true);
+        MAIN_THREAD_ASYNC_EM_ASM({
+            if (Module.onHalt) Module.onHalt('the graphics device was lost. Reload the page and continue from your last save');
+        });
+    };
     ps2::g_options.on_vu_program = [](const std::string &name, const std::uint8_t *code, std::size_t size) {
         static bool unsupported = false;
         if (unsupported) return;
         const int status = ps2web_save_program(name.c_str(), code, static_cast<int>(size));
-        if (status == 200 || status == 201) std::fprintf(stderr, "[web] saved VU1 program %s\n", name.c_str());
+        if (status == 200 || status == 201) std::fprintf(stderr, "[web] saved vector unit program %s\n", name.c_str());
         else unsupported = true;
     };
     ps2::g_options.on_miss = [](const std::string &token) {
@@ -520,7 +752,7 @@ int main(int argc, char **argv) {
             window_start = start;
             window_gpu = gpu;
         }
-        if (++since_skip > 8 && gpu_load < 0.8 && g_audio.active.load() && audio_queued_ms() < 40.0) {
+        if (++since_skip > 8 && gpu_load < 0.8 && g_audio.active.load() && audio_queued_ms() < std::max(40.0, g_audio.target.load() / 96.0)) {
             since_skip = 0;
             return;
         }

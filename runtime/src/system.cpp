@@ -29,6 +29,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <cstdlib>
 #include <iterator>
@@ -139,14 +140,42 @@ void time_frames() {
     if (!spec) return;
     static const std::uint64_t from = (spec[0] == '+' ? g_frames : 0) + std::strtoull(spec + (spec[0] == '+'), nullptr, 10);
     static const std::uint64_t count = std::strchr(spec, ',') ? std::strtoull(std::strchr(spec, ',') + 1, nullptr, 10) : 500;
-    static std::chrono::steady_clock::time_point start;
+    static std::chrono::steady_clock::time_point start, last;
+    static std::vector<std::pair<double, std::uint64_t>> each;
+    if (g_frames > from && g_frames <= from + count) {
+        const auto now = std::chrono::steady_clock::now();
+        each.emplace_back(std::chrono::duration<double, std::milli>(now - last).count(), g_frames);
+        last = now;
+    }
     if (g_frames == from) {
         gs::flush_and_wait();
-        start = std::chrono::steady_clock::now();
+        start = last = std::chrono::steady_clock::now();
     } else if (g_frames == from + count) {
         gs::flush_and_wait();
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         std::fprintf(stderr, "[time] frames %llu-%llu: %.2f ms per frame\n", static_cast<unsigned long long>(from), static_cast<unsigned long long>(from + count), ms / static_cast<double>(count));
+        // What a player notices is not the average but the frames that miss their time
+        if (each.empty()) return;
+        if (const char *path = std::getenv("PS2_TIME_LOG")) {
+            std::ofstream log(path);
+            for (const auto &[took, frame] : each) log << frame << " " << took << "\n";
+        }
+        // A slow frame is hidden when quick ones make up for it before the sound runs dry
+        const double period = g_options.pal ? 20.0 : 1000.0 / 59.94;
+        double behind = 0.0, furthest = 0.0;
+        std::uint64_t worst = 0;
+        for (const auto &[took, frame] : each) {
+            behind = std::max(0.0, behind + took - period);
+            if (behind > furthest) furthest = behind, worst = frame;
+        }
+        std::fprintf(stderr, "[time] furthest behind real time: %.1f ms (frame %llu)\n", furthest, static_cast<unsigned long long>(worst));
+        std::sort(each.begin(), each.end());
+        const auto at = [&](double share) { return each[static_cast<std::size_t>(share * static_cast<double>(each.size() - 1))].first; };
+        std::fprintf(stderr, "[time] half under %.2f, 99%% under %.2f, 99.9%% under %.2f ms; over 16.7 ms: %zu; slowest:", at(0.5), at(0.99), at(0.999),
+                     static_cast<std::size_t>(each.end() - std::upper_bound(each.begin(), each.end(), std::make_pair(16.7, ~0ull))));
+        for (std::size_t k = 0; k < std::min<std::size_t>(each.size(), 8); ++k)
+            std::fprintf(stderr, " %.1f (frame %llu)", each[each.size() - 1 - k].first, static_cast<unsigned long long>(each[each.size() - 1 - k].second));
+        std::fprintf(stderr, "\n");
     }
 }
 
@@ -275,7 +304,8 @@ namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
 // Version 7 adds the retained INTC latch and i.Link PHY register state.
-constexpr std::uint32_t kStateVersion = 7;
+// Version 8 adds the coefficients and the place of the SPU2 reverb.
+constexpr std::uint32_t kStateVersion = 8;
 
 std::function<void()> event_action(int id, std::uint64_t at) {
     if (id == hw::kEventVblank) return vblank;
@@ -333,24 +363,36 @@ void machine_state(state::Stream &s) {
 }
 
 bool save_state(const std::string &path) {
+    // Written beside the file and then moved over it, so that a failure keeps the state that was there
+    const std::string beside = path + ".new";
+    std::FILE *file = std::fopen(beside.c_str(), "wb");
+    if (!file) {
+        std::fprintf(stderr, "[state] cannot save: cannot write %s\n", path.c_str());
+        return false;
+    }
     try {
-        state::Writer w;
+        state::FileStream w(file, true);
         machine_state(w);
-        std::ofstream out(path, std::ios::binary);
-        out.write(reinterpret_cast<const char *>(w.out.data()), static_cast<std::streamsize>(w.out.size()));
-        if (!out) throw std::runtime_error("cannot write " + path);
-        std::fprintf(stderr, "[state] saved frame %llu to %s (%zu KB)\n", static_cast<unsigned long long>(g_frames), path.c_str(), w.out.size() >> 10);
+        w.flush();
+        const bool closed = std::fclose(file) == 0;
+        file = nullptr;
+        if (!closed) throw std::runtime_error("cannot write " + path);
+        std::filesystem::rename(beside, path);
+        std::fprintf(stderr, "[state] saved frame %llu to %s (%zu KB)\n", static_cast<unsigned long long>(g_frames), path.c_str(), w.total() >> 10);
         return true;
     } catch (const std::exception &e) {
+        if (file) std::fclose(file);
+        std::remove(beside.c_str());
         std::fprintf(stderr, "[state] cannot save: %s\n", e.what());
         return false;
     }
 }
 
-bool load_state(const std::uint8_t *data, std::size_t size) {
+namespace {
+
+bool load_state(state::Stream &from) {
     try {
-        state::Reader r(data, size);
-        machine_state(r);
+        machine_state(from);
         g_resumed = true;
         std::fprintf(stderr, "[state] loaded frame %llu\n", static_cast<unsigned long long>(g_frames));
         return true;
@@ -360,14 +402,23 @@ bool load_state(const std::uint8_t *data, std::size_t size) {
     }
 }
 
+}
+
+bool load_state(const std::uint8_t *data, std::size_t size) {
+    state::Reader r(data, size);
+    return load_state(r);
+}
+
 bool load_state(const std::string &path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
+    std::FILE *file = std::fopen(path.c_str(), "rb");
+    if (!file) {
         std::fprintf(stderr, "[state] cannot open %s\n", path.c_str());
         return false;
     }
-    const std::vector<std::uint8_t> data{std::istreambuf_iterator<char>(in), {}};
-    return load_state(data.data(), data.size());
+    state::FileStream r(file, false);
+    const bool loaded = load_state(r);
+    std::fclose(file);
+    return loaded;
 }
 
 std::uint64_t frame_count() { return g_frames; }
@@ -475,6 +526,7 @@ int run() {
         if (c.budget <= 0) refill(c);
         dispatch(c, 0, 0);
     }
+    iop::sio2::flush_cards(true);
     kernel::dump();
     iop::dump();
     sif::dump();
@@ -641,7 +693,11 @@ bool parse_axis(const std::string &spec, AxisPress &press) {
     for (int i = 0; i < 4; ++i)
         if (axis == kNames[i]) press.axis = i;
     if (press.axis < 0) return false;
-    press.value = static_cast<std::uint8_t>(std::strtoul(value.c_str(), nullptr, 0));
+    // 0 is fully left or up, 128 the middle, 255 fully right or down
+    char *end = nullptr;
+    const long tilt = std::strtol(value.c_str(), &end, 0);
+    if (end == value.c_str() || *end || tilt < 0 || tilt > 255) return false;
+    press.value = static_cast<std::uint8_t>(tilt);
     press.frames = 6;
     if (tail != std::string::npos) press.frames = static_cast<std::uint32_t>(std::strtoul(spec.c_str() + tail + 1, nullptr, 10));
     return press.frame || press.frames;

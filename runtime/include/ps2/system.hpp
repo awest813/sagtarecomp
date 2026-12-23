@@ -60,6 +60,7 @@ struct Options {
     bool interpret = false;
     std::string memcard_path;
     std::function<void()> on_memcard_saved;
+    std::function<void()> on_device_lost; // called on the thread that draws; nothing is drawn after it
     std::string save_state_path;
     std::uint64_t save_state_frame = 0;
 };
