@@ -453,9 +453,13 @@ int run_window(const std::function<int()> &emulate) {
         ps2::wake_render_thread();
     });
     const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> copy = show_pixels, none;
+    const std::function<bool()> count = [] {
+        show_speed();
+        return true;
+    };
     while (!done.load()) {
         poll();
-        if (ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, show_speed, 8.0) == ps2::Rendered::idle) ps2::wait_render_work(4);
+        if (ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, count, 8.0) == ps2::Rendered::idle) ps2::wait_render_work(4);
     }
     emulation.join();
     SDL_Quit();

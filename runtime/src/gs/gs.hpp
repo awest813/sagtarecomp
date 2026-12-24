@@ -48,6 +48,7 @@ extern std::uint32_t g_setup_generation;
 std::uint8_t *memory();
 
 void init();
+bool init_step();
 void state(ps2::state::Stream &s);
 void reset();
 void write(std::uint32_t reg, std::uint64_t value);
@@ -85,7 +86,7 @@ bool present(const DisplayRegs &regs);
 void start_thread();
 void flush_and_wait();
 void post_present();
-Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms);
+Rendered render_pending(const std::function<bool(const DisplayRegs &)> &on_present, double budget_ms);
 double gpu_busy_ms();
 std::uint64_t primitives_drawn();
 void stats();

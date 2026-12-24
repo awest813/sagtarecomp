@@ -198,12 +198,24 @@ void download_source(const State &s) {
     const std::uint32_t w = static_cast<std::uint32_t>(s.trxreg) & 0xFFFu, h = static_cast<std::uint32_t>(s.trxreg >> 32) & 0xFFFu;
     const bool half = bits_per_pixel(spsm) == 16;
     const std::uint32_t pw = spsm == PSMT8 || spsm == PSMT4 ? 128 : 64, ph = spsm == PSMT4 ? 128 : spsm == PSMT8 || half ? 64 : 32;
-    const std::uint32_t first = page_address(sbp, sbw, x, y, pw, ph);
-    const std::uint32_t end = page_address(sbp, sbw, x + w - 1, y + h - 1, pw, ph) + 8192;
+    std::uint32_t first = page_address(sbp, sbw, x, y, pw, ph);
+    std::uint32_t end = page_address(sbp, sbw, x + w - 1, y + h - 1, pw, ph) + 8192;
     ++g_transfer_serial;
     g_transfer_stale = false;
     if (!w || !h || x + w > 2048 || y + h > 2048 || end > kMemorySize) {
-        gpu::download(g_memory);
+        if (can_suspend()) {
+            gpu::download(g_memory);
+            return;
+        }
+        first = 0;
+        end = kMemorySize;
+    }
+    if (!can_suspend()) {
+        // read_image's command waits for it, once this one is done
+        gpu::download_async(g_memory, first, end - first, g_transfer_serial);
+        g_transfer_stale = true;
+        g_stale_first = first;
+        g_stale_bytes = end - first;
         return;
     }
     const std::pair<std::uint32_t, std::uint32_t> range{first, end - first};
@@ -219,6 +231,29 @@ void download_source(const State &s) {
     if (g_seen_ranges.size() > 8) g_seen_ranges.erase(g_seen_ranges.begin());
 }
 #endif
+
+// For a thread that cannot suspend: whether the next command can run without waiting for the GPU.
+// The first call asks the GPU for what is missing.
+bool arrived(const queue::Header &h, const std::uint8_t *payload) {
+#ifdef PS2_GPU
+    if (!gpu_on() || cpu_raster()) return true;
+    if (h.type == queue::kDownload) {
+        if (!g_transfer_stale) return true;
+        if (gpu::download_arrived(g_transfer_serial)) {
+            g_transfer_stale = false;
+            return true;
+        }
+        gpu::download_async(g_memory, g_stale_first, g_stale_bytes, g_transfer_serial);
+        return false;
+    }
+    if (h.type == queue::kState) {
+        std::uintptr_t target;
+        std::memcpy(&target, payload, sizeof target);
+        return !reinterpret_cast<ps2::state::Stream *>(target)->saving() || gpu::state_arrived();
+    }
+#endif
+    return true;
+}
 
 void exact_download() {
 #ifdef PS2_GPU
@@ -433,16 +468,30 @@ void write_pixel(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uin
     }
 }
 
-void init() {
-    static bool built = false;
-    if (built) return;
-    build_tables();
+bool init_step() {
+    static bool built = false, done = false;
+    if (done) return true;
+    if (!built) build_tables();
     built = true;
 #ifdef PS2_GPU
-    const char *backend = std::getenv("PS2_GS");
-    const gpu::Mode wanted = !backend || std::strcmp(backend, "gpu") == 0 ? gpu::Mode::primary : std::strcmp(backend, "both") == 0 ? gpu::Mode::mirror : gpu::Mode::off;
-    if (wanted != gpu::Mode::off && !gpu::init(wanted)) std::fprintf(stderr, "[gs] WebGPU unavailable, using the software renderer\n");
+    static const char *const backend = std::getenv("PS2_GS");
+    static const gpu::Mode wanted = !backend || std::strcmp(backend, "gpu") == 0 ? gpu::Mode::primary : std::strcmp(backend, "both") == 0 ? gpu::Mode::mirror : gpu::Mode::off;
+    if (wanted != gpu::Mode::off) {
+        const gpu::Init made = gpu::init_step(wanted);
+        if (made == gpu::Init::waiting) return false;
+        if (made == gpu::Init::failed) std::fprintf(stderr, "[gs] WebGPU unavailable, using the software renderer\n");
+    }
 #endif
+    done = true;
+    return true;
+}
+
+void init() {
+    while (!init_step()) {
+#ifdef PS2_GPU
+        gpu::pump();
+#endif
+    }
 }
 
 void render_reset() {
@@ -1331,13 +1380,14 @@ void post_present() {
     for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) queue::wait(g_presented, done);
 }
 
-Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms) {
+Rendered render_pending(const std::function<bool(const DisplayRegs &)> &on_present, double budget_ms) {
     queue::role() = queue::Role::Render;
     queue::Header h;
     const std::uint8_t *payload = nullptr;
     const auto start = std::chrono::steady_clock::now();
     for (std::uint32_t n = 1; queue::render().peek(h, payload); ++n) {
         if (!(n & 7u) && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > budget_ms) return Rendered::busy;
+        if (!can_suspend() && !arrived(h, payload)) return Rendered::waiting;
         bool presented = false;
         switch (h.type) {
         case queue::kGif: gif::render(static_cast<int>(h.arg0), payload, h.arg1); break;
@@ -1352,7 +1402,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         case queue::kPresent: {
             DisplayRegs regs;
             std::memcpy(&regs, payload, sizeof regs);
-            on_present(regs);
+            if (!on_present(regs)) return Rendered::held;
             presented = true;
             break;
         }
@@ -1460,8 +1510,10 @@ void render_state(ps2::state::Stream &s) {
     std::uint32_t scale = 1;
 #ifdef PS2_GPU
     if (s.saving() && gpu_on()) {
+        gpu::read_failed();
         gpu::download(g_memory);
         gpu::read_state(vram, scale, clut);
+        if (gpu::read_failed()) throw std::runtime_error("the graphics memory could not be read");
     }
 #endif
     s.bytes(g_memory, kMemorySize);

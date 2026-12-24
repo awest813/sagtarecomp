@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="ps2web-version" content="none">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="San Andreas">
 <title>GTA: San Andreas — WebGPU Recomp</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23e8b954'/%3E%3Cpath d='M12 9v14l11-7z' fill='%23141418'/%3E%3C/svg%3E">
 <style>
@@ -32,19 +36,20 @@
   .vol-wrap { display: inline-flex; align-items: center; gap: 4px; color: #cfd6e4; }
   .vol-wrap input[type=range] { width: 58px; accent-color: var(--accent); cursor: pointer; }
   #mute-btn { padding: 4px 8px; min-width: 32px; background: #1e2738; }
-  #menu { position: fixed; right: 8px; z-index: 4; display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 10px 12px;
+  #menu { position: fixed; right: max(8px, env(safe-area-inset-right)); z-index: 4; display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 10px 12px;
     background: rgba(20, 21, 27, 0.97); border: 1px solid #2e3240; border-radius: 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55); max-height: 75vh; min-width: 220px; overflow-y: auto; }
   #menu[hidden] { display: none; }
   .menu-sec { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #7f8ca6; margin-top: 6px; padding-top: 6px; border-top: 1px solid #262a36; }
   .menu-sec:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
-  #toast { position: fixed; top: 14px; left: 50%; transform: translateX(-50%) translateY(-10px); z-index: 12; pointer-events: none;
+  #toast { position: fixed; top: calc(14px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%) translateY(-10px); z-index: 12; pointer-events: none;
     background: rgba(18, 20, 28, 0.92); color: #eef2fa; border: 1px solid rgba(232, 185, 84, 0.45); border-radius: 999px;
     padding: 7px 16px; font-size: 12.5px; font-weight: 600; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
     opacity: 0; transition: opacity .18s ease, transform .18s ease; }
   #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   body.touch #menu button, body.touch #menu select { padding: 8px 12px; font-size: 14px; }
   #overlay { position: fixed; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center;
-    background: radial-gradient(ellipse at 50% 25%, rgba(44, 34, 18, 0.85), rgba(8, 8, 12, 0.96)); padding: 16px; overflow-y: auto; }
+    background: radial-gradient(ellipse at 50% 25%, rgba(44, 34, 18, 0.85), rgba(8, 8, 12, 0.96)); overflow-y: auto;
+    --gap: 16px; padding: calc(var(--gap) + env(safe-area-inset-top)) calc(var(--gap) + env(safe-area-inset-right)) calc(var(--gap) + env(safe-area-inset-bottom)) calc(var(--gap) + env(safe-area-inset-left)); }
   #panel { display: flex; flex-direction: column; align-items: stretch; gap: 14px; width: 100%; max-width: 580px; margin: auto;
     background: rgba(20, 20, 26, 0.96); border: 1px solid #2e313d; border-radius: 14px; padding: 22px 24px;
     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65); text-align: left; }
@@ -113,7 +118,7 @@
   #panel.joining .dropzone, #panel.joining .l-resume-card, #panel.joining .l-field:not(.keep) { display: none; }
   #panel.joining .l-grid { grid-template-columns: minmax(0, 1fr); }
   @media (max-width: 520px) {
-    #overlay { padding: 10px; align-items: flex-start; }
+    #overlay { --gap: 10px; align-items: flex-start; }
     #panel { padding: 18px 16px; gap: 12px; }
     .l-title { font-size: 20px; }
     .l-head { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "sub" "badge"; }
@@ -146,8 +151,8 @@
   .btn-danger { background: #4a2328; color: #f6c4c8; }
   .mc-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid #262a36; margin-bottom: 12px; font-size: 12px; color: #9aa8c2; }
   .controls { display: none; }
-  body.touch { overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none; }
-  body.touch #bar { flex-wrap: nowrap; overflow-x: auto; gap: 8px; padding: 4px 8px calc(4px + env(safe-area-inset-bottom)); touch-action: pan-x; scrollbar-width: none; }
+  body.touch { box-sizing: border-box; padding-top: env(safe-area-inset-top); overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none; }
+  body.touch #bar { flex-wrap: nowrap; overflow-x: auto; gap: 8px; padding: 4px max(8px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); touch-action: pan-x; scrollbar-width: none; }
   body.touch #bar::-webkit-scrollbar { display: none; }
   body.touch #bar > button { flex: none; }
   body.touch #status, body.touch #stats { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -197,6 +202,7 @@
     padding: 4px 10px; font-size: 12px; background: rgba(255, 255, 255, 0.15); opacity: 0.4;
   }
   #exit-fullscreen:hover { opacity: 0.9; }
+  body.touch #exit-fullscreen { top: auto; bottom: calc(10px + env(safe-area-inset-bottom)); background: rgba(12, 13, 18, 0.7); color: #fff; opacity: 0.8; }
   body.fullscreen { background: #000; }
   body.fullscreen #bar { display: none; }
   body.fullscreen #exit-fullscreen { display: block; }
@@ -205,10 +211,11 @@
     body.touch .controls { position: fixed; inset: 0; display: block; padding: 0; pointer-events: none; z-index: 1;
       --ctl: rgba(255, 255, 255, 0.12); --ctl-on: rgba(255, 255, 255, 0.45); --ctl-line: rgba(255, 255, 255, 0.28); --ctl-text: #fff;
       --cell: clamp(26px, min(9vh, 7vw), 60px); }
-    body.touch .cluster { position: absolute; top: 8px; bottom: 40px; justify-content: space-between; pointer-events: auto; opacity: 0.75; }
+    body.touch .cluster { position: absolute; top: 8px; bottom: calc(40px + env(safe-area-inset-bottom)); justify-content: space-between; pointer-events: auto; opacity: 0.75; }
     body.touch .cluster.left { left: calc(10px + env(safe-area-inset-left)); }
     body.touch .cluster.right { right: calc(10px + env(safe-area-inset-right)); }
-    body.touch .cluster.mid { top: auto; bottom: 40px; left: 50%; transform: translateX(-50%); }
+    body.touch .cluster.mid { top: auto; left: 50%; transform: translateX(-50%); }
+    body.touch #exit-fullscreen { top: calc(6px + env(safe-area-inset-top)); bottom: auto; right: auto; left: 50%; transform: translateX(-50%); }
     body.fullscreen.touch .cluster { bottom: calc(8px + env(safe-area-inset-bottom)); }
     body.fullscreen.touch .cluster.mid { bottom: calc(8px + env(safe-area-inset-bottom)); }
   }
@@ -1023,7 +1030,6 @@ function missingFeatures() {
   };
   const missing = [];
   if (!window.crossOriginIsolated) missing.push('cross-origin isolation (COOP and COEP headers)');
-  if (typeof WebAssembly.Suspending !== 'function') missing.push('WebAssembly JSPI');
   if (!accepts([0, 0x1F, 0x40, 0, 0x0B, 0x0B])) missing.push('WebAssembly exception handling (try_table)');
   if (!accepts([0, 0x12, 0, 0x0B])) missing.push('WebAssembly tail calls');
   if (!accepts([0, 0xFD, 0x0C].concat(new Array(16).fill(0), [0x1A, 0x0B]))) missing.push('WebAssembly SIMD');
@@ -1038,6 +1044,10 @@ let touchLook = null;
 const fingers = new Map();
 const isChromeOS = /\bCrOS\b/.test(navigator.userAgent);
 const isEdge = /\bEdg\//.test(navigator.userAgent);
+// iPads call themselves Macs; every browser on these devices is Safari underneath
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+// Files greys out what it has no type for, .state and .ps2 among them
+if (isIOS) for (const input of document.querySelectorAll('input[type=file]')) input.removeAttribute('accept');
 const coarsePointer = matchMedia('(pointer: coarse)');
 function syncTouchMode() {
   document.body.classList.toggle('touch', coarsePointer.matches || params.has('touch'));
@@ -1531,7 +1541,8 @@ window.addEventListener('resize', fitCanvas);
 
 const fullscreenButton = document.getElementById('fullscreen');
 const root = document.documentElement;
-const requestFullscreen = root.requestFullscreen || root.webkitRequestFullscreen;
+// iPhones have none, and iPads leave it when a finger moves down, as one on the stick does: there the page only fills its window
+const requestFullscreen = isIOS ? null : root.requestFullscreen || root.webkitRequestFullscreen;
 const exitFullscreen = document.exitFullscreen || document.webkitExitFullscreen;
 const nativeFullscreen = () => document.fullscreenElement || document.webkitFullscreenElement;
 let fullscreen = false;
@@ -1548,6 +1559,7 @@ function toggleFullscreen() {
     return;
   }
   setFullscreen(true);
+  if (isIOS && !navigator.standalone) note('For the whole screen, use Share, then Add to Home Screen. Saves made here stay here: export them from Saves first.');
   if (!requestFullscreen) return;
   const result = requestFullscreen.call(root, { navigationUI: 'hide' });
   if (result && result.then) {
@@ -1758,8 +1770,20 @@ muteBtn.addEventListener('click', () => {
   try { localStorage.setItem('ps2web-mute', muted ? '1' : '0'); } catch (e) {}
   applyAudioGain();
 });
+// Safari lets sound start only inside the click itself, before anything is waited for
+function openAudio() {
+  if (audio || guestRoom) return;
+  // a game's sound, which the ring switch of an iPhone does not silence
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+  try {
+    audio = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    audio.resume().catch(() => {});
+  } catch (e) {
+    audio = null; // startAudio tries again and reports it
+  }
+}
 async function startAudio() {
-  audio = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+  if (!audio) audio = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
   await audio.audioWorklet.addModule(URL.createObjectURL(new Blob([workletSource], { type: 'application/javascript' })));
   node = new AudioWorkletNode(audio, 'ps2-output', {
     outputChannelCount: [2],
@@ -1773,7 +1797,8 @@ async function startAudio() {
   // Safari calls it 'interrupted' when a phone call or another app takes the sound
   const resumeAudio = () => { if (audio && audio.state !== 'running' && audio.state !== 'closed') audio.resume().catch(() => {}); };
   audio.addEventListener('statechange', () => { if (!document.hidden) resumeAudio(); });
-  window.addEventListener('pointerdown', resumeAudio);
+  // a finger counts as a press only once it is lifted
+  for (const type of ['pointerdown', 'pointerup', 'touchend', 'click']) window.addEventListener(type, resumeAudio, true);
   window.addEventListener('keydown', resumeAudio);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
@@ -2404,11 +2429,11 @@ async function canPresent(power) {
   return failed ? null : name;
 }
 
-// which browsers have what the page needs; on iPhones and iPads every browser is Safari underneath
+// which browsers have what the page needs
 function browserAdvice() {
   const agent = navigator.userAgent;
-  if (/iPhone|iPad|iPod/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1)) return 'It needs iOS or iPadOS 27 or later; other browsers on this device have the same limits as Safari.';
-  if (/Safari\//.test(agent) && !/Chrom(e|ium)\/|Android/.test(agent)) return 'Update to Safari 27 or later, or use a current Chrome or Edge.';
+  if (isIOS) return 'It needs iOS or iPadOS 26 or later; other browsers on this device have the same limits as Safari.';
+  if (/Safari\//.test(agent) && !/Chrom(e|ium)\/|Android/.test(agent)) return 'It needs Safari 26 on macOS 26 or later, or a current Chrome or Edge.';
   return 'Use a current Chrome or Edge, or Firefox 153 or later.';
 }
 
@@ -3148,14 +3173,19 @@ async function launchGame(overrideStateUrl) {
 }
 
 startBtn.addEventListener('click', () => {
-  if (loadError) location.reload();
-  else launchGame(null);
+  if (loadError) return location.reload();
+  openAudio();
+  launchGame(null);
 });
-startStateBtn.addEventListener('click', () => launchGame('los_santos.state'));
+startStateBtn.addEventListener('click', () => {
+  openAudio();
+  launchGame('los_santos.state');
+});
 lContinueBtn.addEventListener('click', () => {
   if (!latestBrowserSave || lContinueBtn.disabled) return;
   const slot = latestBrowserSave.idx;
   lContinueBtn.disabled = true;
+  openAudio();
   readSave(slot).then((record) => {
     Module.stateBytes = record.bytes;
     Module.stateFileName = SLOT_NAMES[slot];

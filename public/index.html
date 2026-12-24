@@ -99,7 +99,6 @@ fetch('ps2web.html', { cache: 'no-store' })
     ['Cross-Origin Isolation', window.crossOriginIsolated ? 'COOP + COEP OK' : 'Missing', window.crossOriginIsolated ? 'ok' : 'bad'],
     ['WebGPU', gpuText, gpuCls],
     ['WASM SIMD', accepts([0, 0xFD, 0x0C].concat(new Array(16).fill(0), [0x1A, 0x0B])) ? 'Supported' : 'Missing', accepts([0, 0xFD, 0x0C].concat(new Array(16).fill(0), [0x1A, 0x0B])) ? 'ok' : 'bad'],
-    ['WASM JSPI', typeof WebAssembly.Suspending === 'function' ? 'Supported' : 'Missing', typeof WebAssembly.Suspending === 'function' ? 'ok' : 'bad'],
     ['WASM Exceptions', accepts([0, 0x1F, 0x40, 0, 0x0B, 0x0B]) ? 'Supported' : 'Missing', accepts([0, 0x1F, 0x40, 0, 0x0B, 0x0B]) ? 'ok' : 'bad'],
     ['WASM Tail Calls', accepts([0, 0x12, 0, 0x0B]) ? 'Supported' : 'Missing', accepts([0, 0x12, 0, 0x0B]) ? 'ok' : 'bad'],
   ];

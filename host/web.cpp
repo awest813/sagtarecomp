@@ -202,8 +202,29 @@ EM_JS(void, ps2web_frame_done, (), {
     if (!Module.shownChannel) {
         Module.shownChannel = new MessageChannel();
         Module.shownWaiters = [];
+        Module.shownExtra = 0;
+        Module.shownEvery = 0;
+        // How often the screen refreshes, from the shorter gaps: a busy page misses some refreshes
+        const gaps = [];
+        let last = 0;
+        const refresh = (now) => {
+            if (now > last) gaps.push(now - last);
+            last = now;
+            if (gaps.length === 32) {
+                gaps.sort((a, b) => a - b);
+                Module.shownEvery = gaps[8];
+                gaps.length = 0;
+            }
+            requestAnimationFrame(refresh);
+        };
+        requestAnimationFrame(refresh);
         Module.shownChannel.port1.onmessage = () => {
             Module.shownPending = false;
+            // A screen that refreshes less often than the game draws, as an iPhone's in Low Power Mode does
+            // with 30 a second, takes more than one picture at a time. The game would otherwise slow down to it.
+            const kFrame = 1000 / 60;
+            if (Module.shownEvery > kFrame * 1.05) Module.shownExtra = Math.min(Module.shownExtra + Module.shownEvery / kFrame - 1, 3);
+            else Module.shownExtra = 0;
             const waiters = Module.shownWaiters;
             Module.shownWaiters = [];
             for (const resolve of waiters) resolve();
@@ -628,13 +649,69 @@ extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_audio_queued_ms() { return audio_q
 extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_audio_gaps() { return static_cast<double>(g_audio.gaps.load()); }
 extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_disc_waits(int which) { return which == 0 ? g_disc_waits.load() : which == 1 ? g_disc_waited.load() : g_disc_longest.load(); }
 extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_vu_interpreted() { return static_cast<double>(ps2::vu1_interpreted_calls()); }
+EM_JS(double, ps2web_loop_idle, (), { return Module.loopIdle || 0; });
 extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_idle_ms(int which) {
     if (which == 2) return ps2::vu_thread_idle_ms();
-    return which ? g_render_idle.load() : g_emulation_idle.load();
+    return which ? g_render_idle.load() + ps2web_loop_idle() : g_emulation_idle.load();
+}
+
+namespace {
+
+// What ps2web_tick tells the page's loop to do before the next call
+enum Tick { kStop, kAgain, kWhenShown, kWhenWork };
+struct TickWait {
+    std::atomic<std::uint32_t> *word;
+    std::uint32_t seen;
+} g_tick_wait;
+
+Launch g_launch;
+bool g_surface = false, g_copy = false;
+
+// The loop at the end of main, for a browser where main cannot wait
+EM_JS(void, ps2web_run, (const TickWait *wait), {
+    const kIdle = 50;
+    if (!Module.yieldPort) {
+        const channel = new MessageChannel();
+        Module.yieldWaiters = [];
+        channel.port1.onmessage = () => Module.yieldWaiters.shift()();
+        Module.yieldPort = channel.port2;
+    }
+    const run = async () => {
+        for (;;) {
+            const next = Module._ps2web_tick();
+            if (next === 0) return;
+            if (next === 2 && Module.shownPending) {
+                await new Promise((resolve) => Module.shownWaiters.push(resolve));
+            } else if (next === 3) {
+                const start = performance.now();
+                const result = Atomics.waitAsync(HEAP32, HEAPU32[wait >> 2] >> 2, HEAP32[(wait >> 2) + 1], kIdle);
+                if (result.async) await result.value;
+                Module.loopIdle = (Module.loopIdle || 0) + performance.now() - start;
+            } else {
+                await new Promise((resolve) => { Module.yieldWaiters.push(resolve); Module.yieldPort.postMessage(0); });
+            }
+        }
+    };
+    run().catch((e) => {
+        if (Module.onHalt) Module.onHalt('the player crashed: ' + (e && e.message || e));
+        throw e;
+    });
+});
+// Whether the next picture has to wait for the last one to be shown
+EM_JS(int, ps2web_must_wait, (), {
+    if (!Module.shownPending) return 0;
+    if (Module.shownExtra < 1) return 1;
+    Module.shownExtra -= 1;
+    return 0;
+});
+
+bool start_game();
+ps2::Rendered render_some();
+
 }
 
 int main(int argc, char **argv) {
-    static Launch launch;
+    Launch &launch = g_launch;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--arg" && i + 1 < argc) launch.args.push_back(argv[++i]);
@@ -695,7 +772,86 @@ int main(int argc, char **argv) {
     register_generated_code();
     register_generated_vu();
 
+    if (!ps2::can_suspend()) {
+        ps2web_run(&g_tick_wait);
+        return 0;
+    }
     ps2::init_graphics();
+    if (!start_game()) return 1;
+    for (;;) {
+        if (render_some() != ps2::Rendered::idle) {
+            ps2::browser_yield();
+        } else {
+            const double start = emscripten_get_now();
+            ps2::wait_render_work(50);
+            g_render_idle.store(g_render_idle.load() + emscripten_get_now() - start);
+        }
+    }
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE int ps2web_tick() {
+    static bool started = false;
+    if (!started) {
+        if (!ps2::init_graphics_step()) return kAgain;
+        if (!start_game()) return kStop;
+        started = true;
+    }
+    // what it waits for would never come
+    if (g_device_lost.load()) return kStop;
+    const ps2::Rendered rendered = render_some();
+    if (rendered == ps2::Rendered::held) return kWhenShown;
+    if (rendered != ps2::Rendered::idle) return kAgain;
+    g_tick_wait.word = ps2::render_work_word(g_tick_wait.seen);
+    return g_tick_wait.word ? kWhenWork : kAgain;
+}
+
+namespace {
+
+// True when the picture may be drawn now. While the last one has not been shown it waits,
+// or says false where it cannot, and is asked again.
+bool may_present() {
+    static int since_skip = 0;
+    static double window_start = 0.0, window_gpu = 0.0, gpu_load = 1.0, asked = 0.0;
+    if (asked == 0.0) {
+        asked = emscripten_get_now();
+        if (asked - window_start > 500.0) {
+            const double gpu = ps2::gpu_busy_ms();
+            gpu_load = window_start > 0.0 ? (gpu - window_gpu) / (asked - window_start) : 1.0;
+            window_start = asked;
+            window_gpu = gpu;
+        }
+        if (++since_skip > 8 && gpu_load < 0.8 && g_audio.active.load() && audio_queued_ms() < std::max(40.0, g_audio.target.load() / 96.0)) {
+            since_skip = 0;
+            asked = 0.0;
+            return true;
+        }
+    }
+    if (ps2web_must_wait()) {
+        if (!ps2::can_suspend()) return false;
+        ps2web_wait_shown();
+    }
+    g_render_idle.store(g_render_idle.load() + emscripten_get_now() - asked);
+    asked = 0.0;
+    return true;
+}
+
+ps2::Rendered render_some() {
+    static const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> blit = [](const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height) {
+        ps2web_blit(rgba, static_cast<int>(width), static_cast<int>(height), ps2::g_options.widescreen ? 1 : 0);
+    };
+    static const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> streamed = [](const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height) {
+        if (g_copy) blit(rgba, width, height);
+        if (g_streaming.load()) ps2web_stream_frame(rgba, static_cast<int>(width), static_cast<int>(height));
+    };
+    static const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> none;
+    static const std::function<bool()> before = may_present;
+    service_disc();
+    const ps2::Rendered rendered = ps2::render_pending(g_surface, g_streaming.load() ? streamed : g_copy ? blit : none, before, 10.0);
+    if (rendered == ps2::Rendered::presented) ps2web_frame_done();
+    return rendered;
+}
+
+bool start_game() {
     const bool no_surface = EM_ASM_INT({ return Module.noSurface ? 1 : 0; });
     bool copy = EM_ASM_INT({ return Module.presentCopy ? 1 : 0; });
     bool surface = false;
@@ -726,49 +882,17 @@ int main(int argc, char **argv) {
                 return nullptr;
             }, nullptr) != 0) {
             std::fprintf(stderr, "[web] cannot start the VU thread\n");
-            return 1;
+            return false;
         }
     }
     pthread_t thread;
-    if (pthread_create(&thread, &attr, emulate, &launch) != 0) {
+    if (pthread_create(&thread, &attr, emulate, &g_launch) != 0) {
         std::fprintf(stderr, "[web] cannot start the emulation thread\n");
-        return 1;
+        return false;
     }
-    const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> blit = [](const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height) {
-        ps2web_blit(rgba, static_cast<int>(width), static_cast<int>(height), ps2::g_options.widescreen ? 1 : 0);
-    };
-    const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> streamed = [copy, &blit](const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height) {
-        if (copy) blit(rgba, width, height);
-        if (g_streaming.load()) ps2web_stream_frame(rgba, static_cast<int>(width), static_cast<int>(height));
-    };
-    const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> none;
-    const std::function<void()> wait_shown = [] {
-        static int since_skip = 0;
-        static double window_start = 0.0, window_gpu = 0.0, gpu_load = 1.0;
-        const double start = emscripten_get_now();
-        if (start - window_start > 500.0) {
-            const double gpu = ps2::gpu_busy_ms();
-            gpu_load = window_start > 0.0 ? (gpu - window_gpu) / (start - window_start) : 1.0;
-            window_start = start;
-            window_gpu = gpu;
-        }
-        if (++since_skip > 8 && gpu_load < 0.8 && g_audio.active.load() && audio_queued_ms() < std::max(40.0, g_audio.target.load() / 96.0)) {
-            since_skip = 0;
-            return;
-        }
-        ps2web_wait_shown();
-        g_render_idle.store(g_render_idle.load() + emscripten_get_now() - start);
-    };
-    for (;;) {
-        service_disc();
-        const ps2::Rendered rendered = ps2::render_pending(surface, g_streaming.load() ? streamed : copy ? blit : none, wait_shown, 10.0);
-        if (rendered == ps2::Rendered::presented) ps2web_frame_done();
-        if (rendered != ps2::Rendered::idle) {
-            ps2::browser_yield();
-        } else {
-            const double start = emscripten_get_now();
-            ps2::wait_render_work(50);
-            g_render_idle.store(g_render_idle.load() + emscripten_get_now() - start);
-        }
-    }
+    g_surface = surface;
+    g_copy = copy;
+    return true;
+}
+
 }

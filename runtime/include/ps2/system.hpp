@@ -2,6 +2,7 @@
 
 #include "cpu.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -119,6 +120,8 @@ bool attach_window(const WindowTarget &target);
 void resize_window(std::uint32_t width, std::uint32_t height);
 bool present_frame();
 void init_graphics();
+// The same without waiting, for a thread that must return to its event loop: call it again until it says true.
+bool init_graphics_step();
 void start_render_thread();
 void start_vu_thread();
 void run_vu_thread();
@@ -127,10 +130,14 @@ double vu_thread_idle_ms();
 double thread_waited_ms(int role);
 std::uint64_t vu1_interpreted_calls();
 void post_present();
-enum class Rendered { idle, presented, busy };
+// waiting: the next command needs something from the GPU that has not arrived. held: before_present wants the picture later.
+// Only a thread that cannot suspend sees the first, and both ask to be called again.
+enum class Rendered { idle, presented, busy, waiting, held };
 Rendered render_pending(bool surface, const std::function<void(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height)> &copy,
-                        const std::function<void()> &before_present, double budget_ms);
+                        const std::function<bool()> &before_present, double budget_ms);
 void wait_render_work(int timeout_ms);
+// The word that changes when there is work, and in `seen` the value to wait on; null when there is work already.
+std::atomic<std::uint32_t> *render_work_word(std::uint32_t &seen);
 void wake_render_thread();
 bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool parse_press(const std::string &spec, Press &press);
@@ -138,6 +145,8 @@ bool parse_axis(const std::string &spec, AxisPress &press);
 bool load_patches(const std::string &path);
 double gpu_busy_ms();
 void browser_yield();
+// Whether the thread that draws can wait inside a call. In a browser that takes JSPI, which Safari has from version 27.
+bool can_suspend();
 std::uint64_t frames_run();
 std::uint64_t primitives_drawn();
 // pad 0 is the first controller port, pad 1 the second, which starts unplugged

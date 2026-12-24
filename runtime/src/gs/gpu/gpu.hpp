@@ -28,7 +28,9 @@ struct SurfaceTarget {
 };
 
 Mode mode();
-bool init(Mode m);
+enum class Init { waiting, ready, failed };
+Init init_step(Mode m); // call pump(), or return to the browser, while it is waiting
+void pump();
 void draw(const State &s, const Vertex *v, int count);
 void image_begin(const State &s);
 void image_data(const std::uint8_t *data, std::size_t bytes);
@@ -40,7 +42,12 @@ void wait_idle();
 void download(std::uint8_t *memory, std::uint32_t offset = 0, std::uint32_t bytes = kMemorySize);
 bool download_async(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes, std::uint32_t serial);
 bool finish_download(std::uint32_t serial);
+// The two below never wait: they say whether the GPU's answer is there, and state_arrived asks for it the first time.
+bool download_arrived(std::uint32_t serial);
+bool state_arrived();
 void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vector<std::uint32_t> &clut);
+// Whether any of the data read since the last call never arrived
+bool read_failed();
 void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, const std::vector<std::uint32_t> &clut);
 bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);

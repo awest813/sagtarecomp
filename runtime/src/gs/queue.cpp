@@ -158,13 +158,17 @@ void Ring::wake() {
 #endif
 }
 
-void Ring::wait_for_work(int timeout_ms) {
-    const std::uint32_t seen = posted_.load();
+std::atomic<std::uint32_t> *Ring::prepare_wait(std::uint32_t &seen) {
+    seen = posted_.load();
     consumer_waiting_.store(1);
-    if (head_.load() != tail_.load()) {
-        consumer_waiting_.store(0);
-        return;
-    }
+    if (head_.load() == tail_.load()) return &posted_;
+    consumer_waiting_.store(0);
+    return nullptr;
+}
+
+void Ring::wait_for_work(int timeout_ms) {
+    std::uint32_t seen = 0;
+    if (!prepare_wait(seen)) return;
     const WaitTimer timer;
 #ifdef __EMSCRIPTEN__
     if (emscripten_is_main_browser_thread()) ps2_wait_async(&posted_, seen, timeout_ms);

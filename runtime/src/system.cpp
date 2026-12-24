@@ -564,6 +564,7 @@ bool attach_window(const WindowTarget &t) { return gs::attach_window(static_cast
 void resize_window(std::uint32_t width, std::uint32_t height) { gs::resize_window(width, height); }
 bool present_frame() { return gs::present(); }
 void init_graphics() { gs::init(); }
+bool init_graphics_step() { return gs::init_step(); }
 void start_render_thread() { gs::start_thread(); }
 void start_vu_thread() { gs::queue::vu().start(32u << 20); }
 
@@ -610,20 +611,22 @@ void run_vu_thread() {
 void post_present() { gs::post_present(); }
 
 Rendered render_pending(bool surface, const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> &copy,
-                        const std::function<void()> &before_present, double budget_ms) {
+                        const std::function<bool()> &before_present, double budget_ms) {
     static std::vector<std::uint32_t> frame;
     return gs::render_pending([&](const gs::DisplayRegs &regs) {
-        if (before_present) before_present();
+        if (before_present && !before_present()) return false;
         if (surface) {
             gs::present(regs);
-            if (!copy) return;
+            if (!copy) return true;
         }
         std::uint32_t width = 0, height = 0;
         if (copy && gs::copy_frame(regs, frame, width, height)) copy(frame.data(), width, height);
+        return true;
     }, budget_ms);
 }
 
 void wait_render_work(int timeout_ms) { gs::queue::render().wait_for_work(timeout_ms); }
+std::atomic<std::uint32_t> *render_work_word(std::uint32_t &seen) { return gs::queue::render().prepare_wait(seen); }
 void wake_render_thread() { gs::queue::render().wake(); }
 bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return gs::copy_frame(rgba, width, height); }
 
@@ -716,8 +719,18 @@ EM_ASYNC_JS(void, ps2_browser_yield, (), {
     await new Promise((resolve) => { Module.yieldWaiters.push(resolve); Module.yieldPort.postMessage(0); });
 });
 void browser_yield() { ps2_browser_yield(); }
+// web/suspend.js sets the flag. Only the page's main thread draws, and only it may ask.
+EM_JS(int, ps2_can_suspend, (), { return globalThis.ps2CannotSuspend ? 0 : 1; });
+bool can_suspend() {
+    static const bool can = ps2_can_suspend() != 0;
+    return can;
+}
 #else
 void browser_yield() {}
+bool can_suspend() {
+    static const bool can = !std::getenv("PS2_NO_SUSPEND"); // for tests
+    return can;
+}
 #endif
 
 std::uint64_t frames_run() { return g_frames; }

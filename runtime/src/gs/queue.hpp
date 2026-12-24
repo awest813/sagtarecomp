@@ -27,6 +27,7 @@ public:
     bool peek(Header &header, const std::uint8_t *&payload);
     void pop(const Header &header);
     void wait_for_work(int timeout_ms);
+    std::atomic<std::uint32_t> *prepare_wait(std::uint32_t &seen);
     void wake();
 
 private:

@@ -17,6 +17,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 extern const char kGsShader[];
 extern const char kBlitShader[];
@@ -75,7 +76,7 @@ WGPUBindGroupLayout g_layout = nullptr;
 WGPUPipelineLayout g_pipeline_layout = nullptr;
 WGPUBindGroup g_group = nullptr;
 WGPUComputePipeline g_pipelines[kPipelines] = {};
-bool g_pipelines_made = false;
+bool g_pipelines_made = false, g_device_done = false;
 
 struct Command {
     Pipeline pipeline;
@@ -838,6 +839,8 @@ void on_error(WGPUDevice const *, WGPUErrorType type, WGPUStringView message, vo
     std::fprintf(stderr, "[gpu] error %d: %.*s\n", static_cast<int>(type), static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
 }
 
+}
+
 void pump() {
 #ifdef __EMSCRIPTEN__
     browser_yield();
@@ -847,6 +850,8 @@ void pump() {
     else wgpuInstanceProcessEvents(g_instance);
 #endif
 }
+
+namespace {
 
 void wait_until(const bool &flag) {
     while (!flag) pump();
@@ -1086,7 +1091,58 @@ void submit(WGPUTextureView present_view = nullptr) {
     g_clut_loads = 0;
 }
 
+// Copies on their way to the program, for a thread that cannot wait for them
+struct Staged {
+    WGPUBuffer source, buffer;
+    std::uint64_t offset, bytes;
+    enum { coming, here, lost } status;
+    const void *mapped = nullptr; // a browser gives it out only once, and a copy may be read twice
+};
+std::vector<std::unique_ptr<Staged>> g_staged;
+
+void stage(WGPUBuffer source, std::uint64_t bytes, std::uint64_t offset) {
+    g_staged.push_back(std::make_unique<Staged>(Staged{source, make_buffer(bytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst), offset, bytes, Staged::coming}));
+    Staged &s = *g_staged.back();
+    WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+    wgpuCommandEncoderCopyBufferToBuffer(enc, source, offset, s.buffer, 0, bytes);
+    WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
+    wgpuQueueSubmit(g_queue, 1, &cmd);
+    wgpuCommandBufferRelease(cmd);
+    wgpuCommandEncoderRelease(enc);
+    WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+    cb.mode = WGPUCallbackMode_AllowProcessEvents;
+    cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *staged, void *) {
+        static_cast<Staged *>(staged)->status = status == WGPUMapAsyncStatus_Success ? Staged::here : Staged::lost;
+    };
+    cb.userdata1 = &s;
+    wgpuBufferMapAsync(s.buffer, WGPUMapMode_Read, 0, bytes, cb);
+}
+
+void drop_staged() {
+    for (const auto &s : g_staged) {
+        // in a browser this also frees the copy it was read from
+        if (s->status == Staged::here) wgpuBufferUnmap(s->buffer);
+        wgpuBufferDestroy(s->buffer);
+        wgpuBufferRelease(s->buffer);
+    }
+    g_staged.clear();
+}
+
+bool g_read_failed = false;
+
 void read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t offset = 0) {
+    if (!can_suspend()) {
+        for (const auto &s : g_staged) {
+            if (s->source != source || s->offset != offset || s->bytes != bytes || s->status != Staged::here) continue;
+            if (!s->mapped) s->mapped = wgpuBufferGetConstMappedRange(s->buffer, 0, bytes);
+            if (!s->mapped) break;
+            std::memcpy(out, s->mapped, bytes);
+            return;
+        }
+        std::fprintf(stderr, "[gpu] data from the GPU is missing\n");
+        g_read_failed = true;
+        return;
+    }
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
     wgpuCommandEncoderCopyBufferToBuffer(enc, source, offset, g_readback, 0, bytes);
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
@@ -1105,6 +1161,7 @@ void read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t 
     wait_until(done);
     const void *mapped = wgpuBufferGetConstMappedRange(g_readback, 0, bytes);
     if (mapped) std::memcpy(out, mapped, bytes);
+    else g_read_failed = true;
     wgpuBufferUnmap(g_readback);
 }
 
@@ -1248,8 +1305,41 @@ void attrs(std::uint32_t *rec, int n, const Vertex &v, bool fst, const Vertex *c
 
 Mode mode() { return g_mode; }
 
-bool init(Mode m) {
-    if (m == Mode::off) return false;
+static void request_device(WGPUAdapter adapter);
+static void make_pipelines();
+
+// Asking for the adapter, the device and the pipelines each ends in a wait, so each is a step
+Init init_step(Mode m) {
+    static enum { start, adapter_asked, device_asked, pipelines_asked } step = start;
+    static WGPUAdapter adapter = nullptr;
+    static bool adapter_done = false;
+    switch (step) {
+    case start: break;
+    case adapter_asked:
+        if (!adapter_done) return Init::waiting;
+        if (!adapter) {
+            std::fprintf(stderr, "[gpu] no adapter\n");
+            return Init::failed;
+        }
+        request_device(adapter);
+        step = device_asked;
+        return Init::waiting;
+    case device_asked:
+        if (!g_device_done) return Init::waiting;
+        g_adapter = adapter;
+        if (!g_device) return Init::failed;
+        make_pipelines();
+        step = pipelines_asked;
+        return Init::waiting;
+    case pipelines_asked:
+        if (!g_pipelines_made) return Init::waiting;
+        for (const WGPUComputePipeline made : g_pipelines)
+            if (!made) return Init::failed;
+        ensure_capacity();
+        g_mode = m;
+        return Init::ready;
+    }
+    if (m == Mode::off) return Init::failed;
 #ifdef __EMSCRIPTEN__
     g_instance = wgpuCreateInstance(nullptr);
 #else
@@ -1260,9 +1350,7 @@ bool init(Mode m) {
     id.nextInChain = &extras.chain;
     g_instance = wgpuCreateInstance(&id);
 #endif
-    if (!g_instance) return false;
-    WGPUAdapter adapter = nullptr;
-    bool adapter_done = false;
+    if (!g_instance) return Init::failed;
     WGPURequestAdapterOptions options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
     options.powerPreference = std::getenv("PS2_GPU_LOW_POWER") ? WGPUPowerPreference_LowPower : WGPUPowerPreference_HighPerformance;
     options.forceFallbackAdapter = std::getenv("PS2_GPU_FALLBACK") != nullptr;
@@ -1274,12 +1362,12 @@ bool init(Mode m) {
     };
     acb.userdata1 = &adapter;
     acb.userdata2 = &adapter_done;
+    step = adapter_asked;
     wgpuInstanceRequestAdapter(g_instance, &options, acb);
-    while (!adapter_done) pump();
-    if (!adapter) {
-        std::fprintf(stderr, "[gpu] no adapter\n");
-        return false;
-    }
+    return Init::waiting;
+}
+
+static void request_device(WGPUAdapter adapter) {
     WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
     if (wgpuAdapterGetInfo(adapter, &info) == WGPUStatus_Success) {
         std::fprintf(stderr, "[gpu] %.*s (%.*s)\n", static_cast<int>(info.device.length), info.device.data, static_cast<int>(info.description.length), info.description.data);
@@ -1306,7 +1394,6 @@ bool init(Mode m) {
         std::fprintf(stderr, "[gpu] device lost: %.*s\n", static_cast<int>(length), message.data);
         if (g_device && g_options.on_device_lost) g_options.on_device_lost();
     };
-    bool device_done = false;
     WGPURequestDeviceCallbackInfo dcb = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
     dcb.mode = WGPUCallbackMode_AllowSpontaneous;
     dcb.callback = [](WGPURequestDeviceStatus status, WGPUDevice d, WGPUStringView message, void *out, void *done) {
@@ -1315,14 +1402,16 @@ bool init(Mode m) {
         *static_cast<bool *>(done) = true;
     };
     dcb.userdata1 = &g_device;
-    dcb.userdata2 = &device_done;
+    dcb.userdata2 = &g_device_done;
     wgpuAdapterRequestDevice(adapter, &dd, dcb);
-    while (!device_done) pump();
-    g_adapter = adapter;
-    if (!g_device) return false;
+}
+
+static void make_pipelines() {
+    WGPULimits supported = WGPU_LIMITS_INIT;
+    wgpuAdapterGetLimits(g_adapter, &supported);
     g_queue = wgpuDeviceGetQueue(g_device);
 
-    if (const char *spec = std::getenv("PS2_GPU_PROFILE")) {
+    if (const char *spec = std::getenv("PS2_GPU_PROFILE"); spec && can_suspend()) {
         char path[512] = {};
         unsigned long long a = 0, z = 0;
         if (std::sscanf(spec, "%llu,%llu,%511s", &a, &z, path) == 3) {
@@ -1424,14 +1513,8 @@ bool init(Mode m) {
         if (i + 1 == kPipelines) g_pipelines_made = true;
 #endif
     }
-    wait_until(g_pipelines_made);
-    for (const WGPUComputePipeline made : g_pipelines)
-        if (!made) return false;
     wgpuShaderModuleRelease(module);
     wgpuShaderModuleRelease(words_module);
-    ensure_capacity();
-    g_mode = m;
-    return true;
 }
 
 void draw(const State &st, const Vertex *v, int count) {
@@ -1699,6 +1782,7 @@ void flush() {
 void wait_idle() {
     flush_all();
     submit();
+    if (!can_suspend()) return; // what follows is queued behind it all the same
     bool done = false;
     WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
     cb.mode = WGPUCallbackMode_AllowProcessEvents;
@@ -1756,6 +1840,36 @@ bool download_async(std::uint8_t *memory, std::uint32_t offset, std::uint32_t by
     return true;
 }
 
+static void take_answers() {
+#ifdef __EMSCRIPTEN__
+    wgpuInstanceProcessEvents(g_instance);
+#else
+    wgpuDevicePoll(g_device, false, nullptr);
+#endif
+}
+
+bool download_arrived(std::uint32_t serial) {
+    take_answers();
+    if (!g_pending.busy || !g_pending.ready || g_pending.serial != serial) return false;
+    collect_download();
+    return true;
+}
+
+// The same copies that download() and read_state() read afterwards
+bool state_arrived() {
+    if (g_staged.empty()) {
+        flush_all();
+        if (g_scale != 1) dispatch_linear(kResolve, kMemorySize / 4, push_params({0u}));
+        submit();
+        if (g_scale != 1) stage(g_scratch, kMemorySize, 0);
+        stage(g_vram, static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, 0);
+        stage(g_clut, kClutEntries * 4, static_cast<std::uint64_t>(g_clut_slot) * kClutEntries * 4);
+        return false;
+    }
+    take_answers();
+    return std::none_of(g_staged.begin(), g_staged.end(), [](const auto &s) { return s->status == Staged::coming; });
+}
+
 bool finish_download(std::uint32_t serial) {
     if (!g_pending.busy || g_pending.serial != serial) return false;
     while (g_pending.busy && !g_pending.ready) pump();
@@ -1784,7 +1898,10 @@ void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vec
     read_back(g_vram, vram.size() * 4, vram.data());
     clut.resize(kClutEntries);
     read_back(g_clut, kClutEntries * 4, clut.data(), static_cast<std::uint64_t>(g_clut_slot) * kClutEntries * 4);
+    drop_staged();
 }
+
+bool read_failed() { return std::exchange(g_read_failed, false); }
 
 void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, const std::vector<std::uint32_t> &clut) {
     wait_idle();
