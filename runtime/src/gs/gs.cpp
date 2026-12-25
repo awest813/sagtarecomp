@@ -468,6 +468,12 @@ void write_pixel(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uin
     }
 }
 
+void know_batches([[maybe_unused]] const std::string &lines) {
+#ifdef PS2_GPU
+    gpu::know_batches(lines);
+#endif
+}
+
 bool init_step() {
     static bool built = false, done = false;
     if (done) return true;

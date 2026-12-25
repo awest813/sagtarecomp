@@ -21,7 +21,8 @@ units=$(python3 -I "$here/scripts/web_units.py" "$here/generated/$game")
 source "$emsdk/emsdk_env.sh" > /dev/null 2>&1
 emcmake cmake -S "$here" -B "$out" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DPS2_GENERATED="$units" "${elf_args[@]}" -DPS2_WEB_BOOT_FILE="$out/boot.txt" \
-    -DPS2_WEB_PATCHES="$([ -f "$here/games/$game/patches.txt" ] && echo "$here/games/$game/patches.txt")"
+    -DPS2_WEB_PATCHES="$([ -f "$here/games/$game/patches.txt" ] && echo "$here/games/$game/patches.txt")" \
+    -DPS2_WEB_HOT="$([ -f "$here/games/$game/hot.txt" ] && echo "$here/games/$game/hot.txt")"
 ninja -C "$out" ps2web
 gzip -kf9 "$out/ps2web.wasm" "$out/ps2web.data" "$out/ps2web.js"
 printf 'built %s/ps2web.html; serve it with scripts/serve.py %q %q\n' "$out" "build/web-$game" "games/$game/disc.iso"

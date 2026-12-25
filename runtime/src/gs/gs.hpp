@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <vector>
 
 namespace ps2::state {
@@ -47,6 +48,7 @@ extern State g_state;
 extern std::uint32_t g_setup_generation;
 std::uint8_t *memory();
 
+void know_batches(const std::string &lines);
 void init();
 bool init_step();
 void state(ps2::state::Stream &s);

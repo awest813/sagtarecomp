@@ -9,13 +9,18 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <future>
+#include <map>
 #include <memory>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -41,6 +46,9 @@ constexpr std::uint32_t kPrimWords = 28;
 constexpr std::uint32_t kSetupWords = 27;
 constexpr std::uint32_t kDecodedWords = 4u << 20;
 constexpr std::uint32_t kDecodePrims = 64;
+constexpr std::uint64_t kSpecialTiles = 20000; // about 18 full screens
+constexpr std::uint64_t kRecentTiles = 4000000; // about 15 seconds of a full scene
+constexpr int kMostSpecials = 64;
 
 Mode g_mode = Mode::off;
 std::uint64_t g_dispatches[kPipelines] = {}, g_submits = 0;
@@ -76,12 +84,14 @@ WGPUBindGroupLayout g_layout = nullptr;
 WGPUPipelineLayout g_pipeline_layout = nullptr;
 WGPUBindGroup g_group = nullptr;
 WGPUComputePipeline g_pipelines[kPipelines] = {};
+WGPUShaderModule g_modules[2] = {}; // the shader with and without atomics
 bool g_pipelines_made = false, g_device_done = false;
 
 struct Command {
     Pipeline pipeline;
     std::uint32_t x, y;
     std::uint32_t param;
+    WGPUComputePipeline special = nullptr; // does the same as the pipeline, for this batch
 };
 
 struct CommandInfo {
@@ -618,14 +628,169 @@ void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries
     g_command_info.push_back({g_commands.size(), {prims, tiles, entries, snapshot, b.prims[1], first[3] | (first[14] << 8) | (first[6] << 16), first[0], textured}});
 }
 
-// Whether no two pixels of the batch write to the same word
-bool whole_words() {
+// Which pixels of the batch write to the same word: none, the pairs within a tile that a 16-bit frame has, or any
+enum class Sharing { none, pairs, any };
+
+Sharing shared_words() {
     const Batch &b = g_batch;
     const auto wide = [](std::uint32_t psm) { return psm == PSMCT32 || psm == PSMCT24 || psm == PSMZ32 || psm == PSMZ24; };
-    if (!wide(b.fpsm)) return false;
-    if (!b.zused) return true;
-    const Range frame = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), depth = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
-    return wide(b.zpsm) && !frame.overlaps(depth.lo, depth.hi);
+    const bool pairs = (b.fpsm == PSMCT16 || b.fpsm == PSMCT16S) && g_scale == 1;
+    if (!wide(b.fpsm) && !pairs) return Sharing::any;
+    if (b.zused) {
+        const Range frame = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), depth = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+        if (!wide(b.zpsm) || frame.overlaps(depth.lo, depth.hi)) return Sharing::any;
+    }
+    return pairs ? Sharing::pairs : Sharing::none;
+}
+
+// What every primitive of a batch has in common, as the constants of gs.wgsl
+struct Special {
+    enum Field { kFlagsKnown, kFlags, kModesKnown, kModes, kFramePsm, kDepthPsm, kTexPsm, kClutPsm, kKind, kDecoded, kOpenMask, kSnapshots, kPairs, kFields };
+    static constexpr const char *kNames[kFields] = {"FLAGS_KNOWN", "FLAGS", "MODES_KNOWN", "MODES", "FRAME_PSM", "DEPTH_PSM", "TEX_PSM", "CLUT_PSM", "KIND", "DECODED", "OPEN_MASK", "SNAPSHOT", "PAIRS"};
+    static constexpr std::uint32_t kAny = 0xFF;
+    std::array<std::uint32_t, kFields> values{};
+    bool words = false; // draws without atomics
+
+    bool operator<(const Special &o) const { return words != o.words ? words < o.words : values < o.values; }
+};
+
+Special common_to_batch(std::uint32_t prims, bool snapshots, Sharing sharing) {
+    const Batch &b = g_batch;
+    std::uint32_t flags_on = ~0u, flags_off = ~0u, modes_on = ~0u, modes_off = ~0u, mask = 0, decoded = 0;
+    std::uint32_t tex = ~0u, clut = ~0u, textured = 0;
+    const std::uint32_t setups = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
+    const auto merge = [](std::uint32_t &all, std::uint32_t v) { all = all == ~0u || all == v ? v : Special::kAny; };
+    for (std::uint32_t i = 0; i < setups; ++i) {
+        const std::uint32_t *w = b.setups.data() + i * kSetupWords;
+        flags_on &= w[0];
+        flags_off &= ~w[0];
+        modes_on &= w[7];
+        modes_off &= ~w[7];
+        mask |= w[4];
+        if (!(w[0] & 2u)) continue;
+        ++textured;
+        merge(tex, w[14]);
+        if (w[24] != 0xFFFFFFFFu) ++decoded;
+        else if (bits_per_pixel(w[14]) < 16) merge(clut, w[16]);
+    }
+    constexpr std::uint32_t kFlagBits = (1u << 17) - 1;
+    // Settings that make no difference to this batch count as off, so that they ask for no pipeline of their own
+    const auto drop = [&](std::uint32_t flags, std::uint32_t modes) {
+        flags_on &= ~flags;
+        flags_off |= flags;
+        modes_on &= ~modes;
+        modes_off |= modes;
+    };
+    drop(1u, 0);
+    if (flags_off & 2u) drop(16u | 8192u | 16384u | 32768u, 0xFFu << 20);
+    if (textured && decoded == textured) {
+        drop(32768u, 0);
+        tex = Special::kAny;
+    }
+    if (flags_off & 8u) drop(1024u, 0xFFu << 12);
+    if (flags_off & 64u) {
+        drop(0, 7u | (3u << 4));
+    } else {
+        // What a failed alpha test keeps stays a variable: with it built in, Intel's compiler loses the depth an
+        // earlier primitive wrote to a pixel where this one writes the frame alone (tests/gs_batches_test.cpp)
+        modes_on &= ~(3u << 4);
+        modes_off &= ~(3u << 4);
+    }
+    if (flags_off & 128u) drop(256u, 0);
+    if (flags_off & 512u) drop(32u, 3u << 8);
+    if (b.fpsm != PSMCT16 && b.fpsm != PSMCT16S) drop(65536u, 0);
+    // A field counts as known only as a whole
+    std::uint32_t modes_known = 0;
+    for (const std::uint32_t field : {7u, 3u << 4, 3u << 8, 3u << 12, 3u << 14, 3u << 16, 3u << 18, 3u << 20, 3u << 24, 3u << 26, 3u << 28})
+        if (((modes_on | modes_off) & field) == field) modes_known |= field;
+    std::uint32_t kind = ~0u;
+    for (std::uint32_t i = 0; i < prims; ++i) merge(kind, b.prims[i * kPrimWords + 1]);
+    Special s;
+    s.words = sharing != Sharing::any;
+    s.values[Special::kFlagsKnown] = (flags_on | flags_off) & kFlagBits;
+    s.values[Special::kFlags] = flags_on & kFlagBits;
+    s.values[Special::kModesKnown] = modes_known;
+    s.values[Special::kModes] = modes_on & modes_known;
+    s.values[Special::kFramePsm] = b.fpsm;
+    s.values[Special::kDepthPsm] = b.zpsm;
+    s.values[Special::kTexPsm] = tex == ~0u ? Special::kAny : tex;
+    s.values[Special::kClutPsm] = clut == ~0u ? Special::kAny : clut;
+    s.values[Special::kKind] = kind;
+    s.values[Special::kDecoded] = !decoded ? 0u : decoded == textured ? 1u : Special::kAny;
+    s.values[Special::kOpenMask] = mask ? 0u : 1u;
+    s.values[Special::kSnapshots] = snapshots ? 1u : 0u;
+    s.values[Special::kPairs] = sharing == Sharing::pairs ? 1u : 0u;
+    return s;
+}
+
+struct Variant {
+    std::uint64_t tiles = 0; // drawn lately
+    WGPUComputePipeline pipeline = nullptr;
+    bool asked = false;
+};
+std::map<Special, Variant> g_variants;
+std::uint64_t g_recent_tiles = 0;
+int g_variants_waiting = 0, g_variants_asked = 0;
+#ifndef __EMSCRIPTEN__
+std::future<WGPUComputePipeline> g_making;
+Variant *g_making_for = nullptr;
+#endif
+std::string g_known_batches;
+std::vector<Special> g_prepare; // the next one last
+void make_variant(const Special &s, Variant &v);
+
+// Looks whether the pipeline being made is there
+void take_made_variant(bool waiting) {
+#ifdef __EMSCRIPTEN__
+    if (waiting) pump(); // otherwise the browser calls back on its own
+#else
+    if (!g_making_for || g_making.wait_for(std::chrono::milliseconds(waiting ? 1 : 0)) != std::future_status::ready) return;
+    g_making_for->pipeline = g_making.get();
+    g_making_for = nullptr;
+    --g_variants_waiting;
+#endif
+}
+
+// The pipeline made for batches like this one, or null while they are too small a part of the picture to be worth one
+WGPUComputePipeline special_pipeline(const Special &s, std::uint32_t tiles) {
+    // 0 turns them off, 1 makes each at its first batch
+    static const char *const setting = std::getenv("PS2_GPU_SPECIAL");
+    static const std::uint64_t enough = setting ? std::strtoull(setting, nullptr, 10) : kSpecialTiles;
+    if (!enough) return nullptr;
+    if (g_variants_waiting) take_made_variant(false);
+    Variant &v = g_variants[s];
+    v.tiles += tiles;
+    g_recent_tiles += tiles;
+    if (!v.asked && !g_variants_waiting && v.tiles >= enough && (enough == 1 || (g_variants_asked < kMostSpecials && v.tiles * 100 >= g_recent_tiles))) {
+        // scripts/web_hot.mjs collects these
+        static const bool tell = std::getenv("PS2_GPU_KINDS") != nullptr;
+        if (tell) {
+            std::string line = s.words ? "1" : "0";
+            char word[16];
+            for (const std::uint32_t value : s.values) line.append(word, static_cast<std::size_t>(std::snprintf(word, sizeof word, " %x", value)));
+            std::fprintf(stderr, "[gpu] draw %s\n", line.c_str());
+        }
+        make_variant(s, v);
+        while (enough == 1 && g_variants_waiting && can_suspend()) take_made_variant(true); // for tests, which draw the same with and without
+    }
+    const WGPUComputePipeline pipeline = v.pipeline;
+    if (g_recent_tiles >= kRecentTiles) {
+        g_recent_tiles = 0;
+        for (auto &[kind, variant] : g_variants) g_recent_tiles += variant.tiles /= 2;
+        std::erase_if(g_variants, [](const auto &entry) { return !entry.second.asked && !entry.second.tiles; });
+    }
+    return pipeline;
+}
+
+// Makes the next pipeline of the kinds of batches the game is known to draw
+void prepare_next() {
+    while (!g_prepare.empty()) {
+        const Special s = g_prepare.back();
+        g_prepare.pop_back();
+        if (g_variants[s].asked) continue;
+        make_variant(s, g_variants[s]);
+        return;
+    }
 }
 
 void flush_batch() {
@@ -685,7 +850,8 @@ void flush_batch() {
     const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run);
     const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, tiles, list_offset, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run});
     note_raster(prims, tiles, total, snapshot);
-    g_commands.push_back({whole_words() ? kRasterWords : kRaster, std::min(tiles, 1024u), (tiles + 1023) / 1024, param});
+    const Sharing sharing = shared_words();
+    g_commands.push_back({sharing == Sharing::none ? kRasterWords : kRaster, std::min(tiles, 1024u), (tiles + 1023) / 1024, param, special_pipeline(common_to_batch(prims, snapshot != 0, sharing), tiles)});
     mark_rendered(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
     if (b.zwrite) mark_rendered(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
     b.prims.clear();
@@ -921,6 +1087,16 @@ void ensure_capacity() {
     if (changed || !g_group) rebuild_group();
 }
 
+// Browsers report nanoseconds, wgpu-native the ticks of the graphics chip's own clock
+std::uint64_t nanoseconds(std::uint64_t ticks) {
+#ifdef __EMSCRIPTEN__
+    return ticks;
+#else
+    static const double period = wgpuQueueGetTimestampPeriod(g_queue);
+    return static_cast<std::uint64_t>(static_cast<double>(ticks) * period);
+#endif
+}
+
 void profile_submit() {
     constexpr std::uint32_t kMax = 2048;
     if (!g_profile_queries) {
@@ -945,7 +1121,7 @@ void profile_submit() {
         WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
         if (i < n) cd.timestampWrites = &writes;
         WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
-        wgpuComputePassEncoderSetPipeline(pass, g_pipelines[c.pipeline]);
+        wgpuComputePassEncoderSetPipeline(pass, c.special ? c.special : g_pipelines[c.pipeline]);
         const std::uint32_t offset = c.param * kParamStride;
         wgpuComputePassEncoderSetBindGroup(pass, 0, g_group, 1, &offset);
         wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
@@ -973,7 +1149,7 @@ void profile_submit() {
         for (std::uint32_t i = 0; t && i < n; ++i) {
             while (info < g_command_info.size() && g_command_info[info].index < i) ++info;
             std::fprintf(g_profile_out, "%llu %u %s %llu %u %u", static_cast<unsigned long long>(frame_count()), i, kEntryPoints[g_commands[i].pipeline],
-                         static_cast<unsigned long long>(t[i * 2 + 1] > t[i * 2] ? t[i * 2 + 1] - t[i * 2] : 0), g_commands[i].x, g_commands[i].y);
+                         static_cast<unsigned long long>(t[i * 2 + 1] > t[i * 2] ? nanoseconds(t[i * 2 + 1] - t[i * 2]) : 0), g_commands[i].x, g_commands[i].y);
             if (info < g_command_info.size() && g_command_info[info].index == i)
                 for (std::uint32_t v : g_command_info[info].values) std::fprintf(g_profile_out, " %u", v);
             std::fprintf(g_profile_out, "\n");
@@ -1004,8 +1180,8 @@ void submit(WGPUTextureView present_view = nullptr) {
         if (mapped) {
             std::uint64_t t[2];
             std::memcpy(t, mapped, sizeof t);
-            if (t[1] > t[0] && (t[1] - t[0]) < 25'000'000ull) {
-                const std::uint64_t dt = t[1] - t[0];
+            const std::uint64_t dt = t[1] > t[0] ? nanoseconds(t[1] - t[0]) : 0;
+            if (dt && dt < 25'000'000ull) {
                 const std::uint64_t passes = std::min<std::uint64_t>(std::max<std::uint64_t>(g_passes_since_sample, 1u), 64u);
                 g_accum_ns += std::min<std::uint64_t>(dt * passes, 50'000'000ull);
                 ++g_measured;
@@ -1024,14 +1200,14 @@ void submit(WGPUTextureView present_view = nullptr) {
     WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
     if (measure) cd.timestampWrites = &writes;
     WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
-    Pipeline current = kPipelines;
+    WGPUComputePipeline current = nullptr;
     ++g_submits;
     ++g_passes_since_sample;
     for (const Command &c : g_commands) {
         ++g_dispatches[c.pipeline];
-        if (c.pipeline != current) {
-            wgpuComputePassEncoderSetPipeline(pass, g_pipelines[c.pipeline]);
-            current = c.pipeline;
+        if (const WGPUComputePipeline wanted = c.special ? c.special : g_pipelines[c.pipeline]; wanted != current) {
+            wgpuComputePassEncoderSetPipeline(pass, wanted);
+            current = wanted;
         }
         const std::uint32_t offset = c.param * kParamStride;
         wgpuComputePassEncoderSetBindGroup(pass, 0, g_group, 1, &offset);
@@ -1307,6 +1483,7 @@ Mode mode() { return g_mode; }
 
 static void request_device(WGPUAdapter adapter);
 static void make_pipelines();
+namespace { void start_preparing(); }
 
 // Asking for the adapter, the device and the pipelines each ends in a wait, so each is a step
 Init init_step(Mode m) {
@@ -1513,8 +1690,80 @@ static void make_pipelines() {
         if (i + 1 == kPipelines) g_pipelines_made = true;
 #endif
     }
-    wgpuShaderModuleRelease(module);
-    wgpuShaderModuleRelease(words_module);
+    // kept for the pipelines made later
+    g_modules[0] = module;
+    g_modules[1] = words_module;
+    start_preparing();
+}
+
+void know_batches(const std::string &lines) { g_known_batches = lines; }
+
+namespace {
+
+void make_variant(const Special &s, Variant &v) {
+    v.asked = true;
+    ++g_variants_asked;
+    std::array<WGPUConstantEntry, Special::kFields + 1> constants;
+    constants.fill(WGPU_CONSTANT_ENTRY_INIT);
+    for (std::size_t i = 0; i < Special::kFields; ++i) {
+        constants[i].key = view(Special::kNames[i]);
+        constants[i].value = static_cast<double>(s.values[i]);
+    }
+    constants[Special::kFields].key = view("SCALE");
+    constants[Special::kFields].value = static_cast<double>(g_scale);
+    WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    cd.layout = g_pipeline_layout;
+    cd.compute.module = g_modules[s.words ? 1 : 0];
+    cd.compute.entryPoint = view("raster");
+    cd.compute.constantCount = constants.size();
+    cd.compute.constants = constants.data();
+#ifdef __EMSCRIPTEN__
+    // The browser makes it beside the game, few at a time to leave the game its processor cores
+    ++g_variants_waiting;
+    WGPUCreateComputePipelineAsyncCallbackInfo cb = WGPU_CREATE_COMPUTE_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+    cb.mode = WGPUCallbackMode_AllowSpontaneous;
+    cb.callback = [](WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline pipeline, WGPUStringView, void *slot, void *) {
+        if (status == WGPUCreatePipelineAsyncStatus_Success) *static_cast<WGPUComputePipeline *>(slot) = pipeline;
+        --g_variants_waiting;
+        prepare_next();
+    };
+    cb.userdata1 = &v.pipeline;
+    wgpuDeviceCreateComputePipelineAsync(g_device, &cd, cb);
+#else
+    // It takes up to a second, which the picture must not wait for
+    ++g_variants_waiting;
+    g_making_for = &v;
+    g_making = std::async(std::launch::async, [cd, constants]() mutable {
+        cd.compute.constants = constants.data();
+        return wgpuDeviceCreateComputePipeline(g_device, &cd);
+    });
+#endif
+}
+
+// Each line is one kind of batch: 1 for drawing without atomics, then the values of its constants
+void start_preparing() {
+    const char *const setting = std::getenv("PS2_GPU_SPECIAL");
+    if (setting || std::getenv("PS2_GPU_KINDS")) return;
+    std::istringstream lines(g_known_batches);
+    for (std::string line; std::getline(lines, line);) {
+        std::istringstream words(line);
+        std::vector<std::uint32_t> values;
+        for (std::uint32_t value; words >> std::hex >> value;) values.push_back(value);
+        if (values.size() != Special::kFields + 1) continue;
+        Special s;
+        s.words = values[0] != 0;
+        std::copy(values.begin() + 1, values.end(), s.values.begin());
+        if (g_scale > 1 && s.values[Special::kPairs]) {
+            s.values[Special::kPairs] = 0;
+            s.words = false;
+        }
+        g_prepare.push_back(s);
+    }
+    std::reverse(g_prepare.begin(), g_prepare.end());
+    prepare_next();
+    if (std::thread::hardware_concurrency() > 4) prepare_next();
+}
+
 }
 
 void draw(const State &st, const Vertex *v, int count) {
@@ -1924,7 +2173,9 @@ void stats() {
     if (g_mode == Mode::off) return;
     std::fprintf(stderr, "[gpu] %llu submits, dispatches:", static_cast<unsigned long long>(g_submits));
     for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));
-    std::fprintf(stderr, "\n");
+    std::size_t made = 0;
+    for (const auto &[s, v] : g_variants) made += v.pipeline ? 1 : 0;
+    std::fprintf(stderr, ", %zu of %zu kinds of batches have their own pipeline\n", made, g_variants.size());
 }
 
 void configure_surface() {

@@ -1,4 +1,4 @@
-// The reverb unit, the noise generator and pitch modulation of the SPU2.
+// The reverb unit, the noise generator, pitch modulation and fades of the SPU2.
 #include "iop/iop.hpp"
 #include "iop/spu2.hpp"
 
@@ -176,6 +176,28 @@ int main() {
     }
     // 0x4000 of 0x8000 above the middle: one and a half times the pitch
     check(std::fabs(tone[1] / tone[0] - 1.5) < 0.02, "the voice before bends the pitch", tone[1] / tone[0]);
+
+    // An exponential fade slows down as it goes, but it ends, and so does a decay to a low level
+    const auto envelope = [] { return static_cast<double>(spu2::read(core_reg(0xA), 2)); };
+    setup();
+    voice(0, kTone, 0x1000);
+    set(0x8, 0x1FC0 | 0x20 | 12); // about half a second
+    for (const std::uint32_t mask : {0x188u, 0x190u}) set(mask, 1);
+    set(0x1A0, 1);
+    play(4800);
+    check(envelope() > 0x7000, "a held voice stays loud", envelope());
+    set(0x1A4, 1);
+    play(4800 + 9600);
+    check(envelope() > 0x800 && envelope() < 0x4000, "a released voice fades", envelope());
+    play(4800 + 28800);
+    check(envelope() == 0, "a released voice falls silent", envelope());
+
+    setup();
+    voice(0, kTone, 0x1000);
+    set(0x6, 0x00C0);
+    set(0x1A0, 1);
+    play(48000);
+    check(envelope() > 0x700 && envelope() <= 0x800, "a decay reaches its sustain level", envelope());
 
     if (failures) return 1;
     std::puts("SPU2 effects regression PASS");

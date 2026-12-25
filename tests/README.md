@@ -21,13 +21,15 @@ generated C++ compiles.
 
 The `*_test.cpp` files link the native runtime and need no game data either.
 `spu2_mix_test.cpp` checks that core 1's gates and volumes apply to core 0, and
-`spu2_effects_test.cpp` the delays and levels of the reverb, the noise and pitch
-modulation. `vu_exact_test.cpp` compares the four-lane arithmetic of
+`spu2_effects_test.cpp` the delays and levels of the reverb, the noise, pitch
+modulation and fades. `vu_exact_test.cpp` compares the four-lane arithmetic of
 vector unit 0 with the scalar functions bit for bit. `vu_clip_flag_test.cpp` checks which clip result a VU instruction sees,
 and `memory_card_test.cpp` that saves reach the card's file whole and that a card is
 read again after a state is loaded. `gs_readback_test.cpp` reads pictures back from
 the GS and saves its state, a second time with `PS2_NO_SUSPEND=1`, where the
-drawing thread may not wait for the GPU, as in a browser without JSPI:
+drawing thread may not wait for the GPU, as in a browser without JSPI.
+`gs_batches_test.cpp` draws random batches with the pipelines that have a batch's
+settings built in and without them, and compares the GS memory:
 
 ```sh
 cmake -S . -B build/tests -DCMAKE_BUILD_TYPE=Release -DPS2_BUILD_TESTS=ON

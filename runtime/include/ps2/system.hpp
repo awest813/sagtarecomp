@@ -119,6 +119,8 @@ struct WindowTarget {
 bool attach_window(const WindowTarget &target);
 void resize_window(std::uint32_t width, std::uint32_t height);
 bool present_frame();
+// The kinds of batches the game draws the most, one a line as scripts/web_hot.mjs writes them. Before init_graphics.
+void know_batches(const std::string &lines);
 void init_graphics();
 // The same without waiting, for a thread that must return to its event loop: call it again until it says true.
 bool init_graphics_step();

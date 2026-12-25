@@ -563,6 +563,7 @@ bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::
 bool attach_window(const WindowTarget &t) { return gs::attach_window(static_cast<int>(t.kind), t.display, t.window, t.surface, t.selector, t.width, t.height); }
 void resize_window(std::uint32_t width, std::uint32_t height) { gs::resize_window(width, height); }
 bool present_frame() { return gs::present(); }
+void know_batches(const std::string &lines) { gs::know_batches(lines); }
 void init_graphics() { gs::init(); }
 bool init_graphics_step() { return gs::init_step(); }
 void start_render_thread() { gs::start_thread(); }

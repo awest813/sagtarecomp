@@ -3,6 +3,7 @@
 #include "../gs.hpp"
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace ps2::gs::gpu {
@@ -30,6 +31,7 @@ struct SurfaceTarget {
 Mode mode();
 enum class Init { waiting, ready, failed };
 Init init_step(Mode m); // call pump(), or return to the browser, while it is waiting
+void know_batches(const std::string &lines); // before init_step: the batches the game will draw, to have their pipelines early
 void pump();
 void draw(const State &s, const Vertex *v, int count);
 void image_begin(const State &s);

@@ -51,6 +51,8 @@ def main() -> int:
 
     patches = game_dir / "patches.txt"
     patches_arg = f"-DPS2_WEB_PATCHES={patches}" if patches.is_file() else "-DPS2_WEB_PATCHES="
+    hot = game_dir / "hot.txt"
+    hot_arg = f"-DPS2_WEB_HOT={hot}" if hot.is_file() else "-DPS2_WEB_HOT="
 
     toolchain = emsdk / "upstream" / "emscripten" / "cmake" / "Modules" / "Platform" / "Emscripten.cmake"
     if not toolchain.is_file():
@@ -86,6 +88,7 @@ def main() -> int:
         *elf_args,
         f"-DPS2_WEB_BOOT_FILE={boot_txt}",
         patches_arg,
+        hot_arg,
     ], env=env, check=True)
     subprocess.run(["ninja", "-C", str(out), "ps2web"], env=env, check=True)
 

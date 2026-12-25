@@ -69,6 +69,9 @@ void register_templates(const TemplatePiece *pieces, std::uint32_t count, std::u
 void dispatch(Cpu &c, std::uint32_t entry, std::uint32_t depth);
 void call(Cpu &c, std::uint32_t target, std::uint32_t depth);
 void bad_entry(Cpu &c, std::uint32_t unit_base);
+// Calls the unit of this address without running any of the game's code. A browser optimizes the
+// functions that are called often, and this lets it start before the game does.
+void warm(std::uint32_t pc, std::uint32_t times);
 bool preempt(Cpu &c);
 bool idle_spin(Cpu &c);
 

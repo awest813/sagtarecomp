@@ -79,6 +79,9 @@ std::uint32_t g_tex_w = 0, g_tex_h = 0;
 std::uint64_t g_last = 0;
 std::vector<std::uint32_t> g_pixels;
 bool g_gpu_present = false;
+// keys and buttons that went down since the last poll, even if they are up again
+bool g_tapped_key[SDL_NUM_SCANCODES] = {};
+std::uint16_t g_tapped[2] = {};
 
 bool create_renderer() {
     g_renderer = SDL_CreateRenderer(g_window, -1, SDL_RENDERER_ACCELERATED);
@@ -141,7 +144,15 @@ bool attach_gpu() {
 
 std::uint8_t axis(SDL_GameController *pad, SDL_GameControllerAxis a) {
     const int v = SDL_GameControllerGetAxis(pad, a);
-    return static_cast<std::uint8_t>(std::clamp((v + 32768) >> 8, 0, 255));
+    // The sticks of a DualShock 2 read full well before they reach the rim
+    return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround((v * 1.33 / 32768.0 + 1.0) * 127.5)), 0, 255));
+}
+
+// a resting stick is never quite in the middle
+void stick(SDL_GameController *pad, SDL_GameControllerAxis ax, SDL_GameControllerAxis ay, std::uint8_t &x, std::uint8_t &y) {
+    if (std::hypot(SDL_GameControllerGetAxis(pad, ax), SDL_GameControllerGetAxis(pad, ay)) <= 3277.0) return;
+    if (x == 0x80) x = axis(pad, ax);
+    if (y == 0x80) y = axis(pad, ay);
 }
 
 void rumble(int port) {
@@ -186,12 +197,15 @@ void poll_port(int port) {
     if (port == 0) {
         const Uint8 *keys = SDL_GetKeyboardState(nullptr);
         for (const KeyBinding &b : kKeys)
-            if (keys[b.key]) pressed |= b.button;
+            if (keys[b.key] || g_tapped_key[b.key]) pressed |= b.button;
+        std::fill(std::begin(g_tapped_key), std::end(g_tapped_key), false);
         if (keys[SDL_SCANCODE_J]) lx = 0x00;
         if (keys[SDL_SCANCODE_L]) lx = 0xFF;
         if (keys[SDL_SCANCODE_I]) ly = 0x00;
         if (keys[SDL_SCANCODE_K]) ly = 0xFF;
     }
+    pressed |= g_tapped[port];
+    g_tapped[port] = 0;
     if (pad) {
         for (const PadBinding &b : kPadButtons)
             if (SDL_GameControllerGetButton(pad, b.button)) pressed |= b.mask;
@@ -203,11 +217,29 @@ void poll_port(int port) {
         };
         trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT, kL2, l2);
         trigger(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, kR2, r2);
-        if (lx == 0x80) lx = axis(pad, SDL_CONTROLLER_AXIS_LEFTX);
-        if (ly == 0x80) ly = axis(pad, SDL_CONTROLLER_AXIS_LEFTY);
-        rx = axis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
-        ry = axis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
+        stick(pad, SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, lx, ly);
+        stick(pad, SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, rx, ry);
     }
+    // Games read the pad every other frame and would miss a shorter press
+    constexpr int kShortestPress = 3;
+    static std::uint16_t down[2] = {};
+    static int hold[2][16] = {};
+    static std::uint8_t force[2][2] = {};
+    const std::uint16_t now = pressed;
+    for (int bit = 0; bit < 16; ++bit) {
+        int &left = hold[port][bit];
+        if ((now & ~down[port]) >> bit & 1) left = kShortestPress;
+        else if (left) pressed |= static_cast<std::uint16_t>(1u << bit);
+        if (left) --left;
+    }
+    down[port] = now;
+    // A trigger that is held longer than it was pressed keeps its force
+    const auto keep = [&](std::uint16_t bit, std::uint8_t &pressure, std::uint8_t &kept) {
+        if (now & bit) kept = pressure;
+        else if (pressed & bit) pressure = kept;
+    };
+    keep(kL2, l2, force[port][0]);
+    keep(kR2, r2, force[port][1]);
     rumble(port);
     static std::uint64_t last[2] = {~0ull, ~0ull};
     const std::uint64_t state = pressed | (static_cast<std::uint64_t>(rx) << 16) | (static_cast<std::uint64_t>(ry) << 24) | (static_cast<std::uint64_t>(lx) << 32) |
@@ -241,6 +273,12 @@ void poll() {
 #endif
             ps2::resize_window(static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));
         }
+        if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.scancode < SDL_NUM_SCANCODES) g_tapped_key[e.key.keysym.scancode] = true;
+        if (e.type == SDL_CONTROLLERBUTTONDOWN)
+            for (int port = 0; port < 2; ++port)
+                if (g_pads[port] && e.cbutton.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[port])))
+                    for (const PadBinding &b : kPadButtons)
+                        if (b.button == e.cbutton.button) g_tapped[port] |= b.mask;
         if (e.type == SDL_CONTROLLERDEVICEADDED) open_pad(e.cdevice.which);
         if (e.type == SDL_CONTROLLERDEVICEREMOVED)
             for (SDL_GameController *&pad : g_pads)

@@ -1,4 +1,5 @@
 #include "ps2/disc.hpp"
+#include "ps2/generated.hpp"
 #include "ps2/state_request.hpp"
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
@@ -614,6 +615,12 @@ extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_pad(int pad, int buttons, int lx, in
     ps2::set_pad_axis(3, static_cast<std::uint8_t>(ly), pad);
 }
 
+extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_warm(std::uint32_t pc, std::uint32_t times) {
+    static const bool registered = (::register_generated_code(), true);
+    static_cast<void>(registered);
+    ps2::warm(pc, times);
+}
+
 extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_pad_connected(int pad, int connected) { ps2::set_pad_connected(pad, connected != 0); }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_pressure(int pad, int a, int b, int c, int d) {
@@ -733,6 +740,14 @@ int main(int argc, char **argv) {
             if (!line.empty()) boot = line;
         }
         launch.args.push_back(boot);
+    }
+    if (std::FILE *f = std::fopen("/game/hot.txt", "rb")) {
+        // The page takes the functions, this the batches
+        std::string batches;
+        for (char line[256]; std::fgets(line, sizeof line, f);)
+            if (std::strncmp(line, "draw ", 5) == 0) batches += line + 5;
+        std::fclose(f);
+        ps2::know_batches(batches);
     }
     g_disc_size = static_cast<std::uint64_t>(ps2web_disc_size());
     g_disc_url = ps2web_disc_url();

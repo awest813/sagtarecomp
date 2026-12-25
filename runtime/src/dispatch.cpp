@@ -502,7 +502,17 @@ void call(Cpu &c, std::uint32_t target, std::uint32_t depth) {
     dispatch(c, 0, depth);
 }
 
+// Stands in for the console's registers where nothing is meant to happen
+Cpu g_nobody;
+
+void warm(std::uint32_t pc, std::uint32_t times) {
+    const UnitInfo *u = unit_for(pc);
+    if (!u) return;
+    for (std::uint32_t i = 0; i < times; ++i) u->function(g_nobody, 0xFFFFu, kMaxDepth);
+}
+
 void bad_entry(Cpu &c, std::uint32_t unit_base) {
+    if (&c == &g_nobody) return;
     std::fprintf(stderr, "[ee] bad entry into unit 0x%08X for pc 0x%08X\n", unit_base, c.pc);
     halt("bad entry");
     c.pc |= kUnwind;

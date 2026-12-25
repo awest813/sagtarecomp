@@ -32,7 +32,7 @@
   button { background: #2a3a55; color: #fff; border: 0; padding: 4px 9px; border-radius: 4px; cursor: pointer; font: inherit; font-size: 12px; }
   button:hover:not(:disabled) { filter: brightness(1.12); }
   button:disabled { opacity: 0.45; cursor: not-allowed; }
-  #aa-label, #sharpen-label, #smooth-label, #invert-label, #stats-label { display: flex; align-items: center; gap: 6px; color: #9ad; white-space: nowrap; }
+  #aa-label, #sharpen-label, #smooth-label, #invert-label, #mouse-speed-label, #stats-label { display: flex; align-items: center; gap: 6px; color: #9ad; white-space: nowrap; }
   .vol-wrap { display: inline-flex; align-items: center; gap: 4px; color: #cfd6e4; }
   .vol-wrap input[type=range] { width: 58px; accent-color: var(--accent); cursor: pointer; }
   #mute-btn { padding: 4px 8px; min-width: 32px; background: #1e2738; }
@@ -294,6 +294,7 @@
     <option value="">Pad: auto</option>
   </select>
   <button id="mouse-look-btn" type="button" title="Lock pointer for 360° mouse camera (or press M, Esc to unlock)">Mouse look (M)</button>
+  <label id="mouse-speed-label" title="How far the camera turns when the mouse moves">Mouse speed <input id="mouse-speed" type="range" min="0.25" max="3" step="0.05" value="1"></label>
   <label id="invert-label" title="Invert vertical camera axis for mouse, keyboard, and gamepad"><input id="invert-y" type="checkbox"> Invert camera Y</label>
   <div class="menu-sec">Tools</div>
   <label id="stats-label"><input id="stats-toggle" type="checkbox"> Show stats</label>
@@ -1041,6 +1042,8 @@ const touchRoot = document.getElementById('touch'), knob = document.getElementBy
 let touchPad = { buttons: 0, x: 0, y: 0, stick: false };
 // a finger dragged over the picture is the right stick, the camera
 let touchLook = null;
+// buttons that went down since the game was last told, even if they are up again
+let tapped = 0;
 const fingers = new Map();
 const isChromeOS = /\bCrOS\b/.test(navigator.userAgent);
 const isEdge = /\bEdg\//.test(navigator.userAgent);
@@ -1096,11 +1099,12 @@ function onTouch(e) {
   }
   for (const id of [...fingers.keys()]) if (!seen.has(id)) fingers.delete(id);
   if (!stick) knob.style.transform = '';
+  tapped |= buttons;
   touchPad = { buttons, x: sx, y: sy, stick };
   touchRoot.querySelectorAll('[data-btn]').forEach((el) => el.classList.toggle('on', (buttons & Number(el.dataset.btn)) !== 0));
   touchRoot.querySelectorAll('[data-dir]').forEach((el) => el.classList.toggle('on', (buttons & Number(el.dataset.dir)) !== 0));
 }
-for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) touchRoot.addEventListener(type, onTouch, { passive: false });
+for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) touchRoot.addEventListener(type, (e) => { onTouch(e); inputChanged(); }, { passive: false });
 function onLook(e) {
   if (!document.body.classList.contains('touch')) return;
   for (const t of e.changedTouches) {
@@ -1108,10 +1112,11 @@ function onLook(e) {
       if (!touchLook) touchLook = { id: t.identifier, fromX: t.clientX, fromY: t.clientY, x: 0, y: 0 };
     } else if (touchLook && t.identifier === touchLook.id) {
       if (e.type === 'touchmove') {
-        const dx = (t.clientX - touchLook.fromX) / 70, dy = (t.clientY - touchLook.fromY) / 70;
-        const len = Math.max(1, Math.hypot(dx, dy));
-        touchLook.x = dx / len;
-        touchLook.y = dy / len;
+        // full speed 70 pixels from where the finger went down, none within 6
+        const dx = t.clientX - touchLook.fromX, dy = t.clientY - touchLook.fromY, far = Math.hypot(dx, dy);
+        const speed = far > 6 ? Math.min(1, (far - 6) / 64) / far : 0;
+        touchLook.x = dx * speed;
+        touchLook.y = dy * speed;
       } else {
         touchLook = null;
       }
@@ -1837,6 +1842,14 @@ try {
   invertY = localStorage.getItem('ps2web-inverty') === '1';
 } catch (e) {}
 invertYInput.checked = invertY;
+const mouseSpeedInput = document.getElementById('mouse-speed');
+let mouseSpeed = 1;
+try { mouseSpeed = Math.max(0.25, Math.min(3, Number(localStorage.getItem('ps2web-mousespeed')) || 1)); } catch (e) {}
+mouseSpeedInput.value = mouseSpeed;
+mouseSpeedInput.addEventListener('input', () => {
+  mouseSpeed = Number(mouseSpeedInput.value);
+  try { localStorage.setItem('ps2web-mousespeed', mouseSpeed); } catch (e) {}
+});
 function syncPresetUI() {
   keyPresetSelect.value = keyPreset;
   cmPresetSelect.value = keyPreset;
@@ -1885,64 +1898,124 @@ const modernKeyMap = {
 const modernStickKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyI', 'KeyJ', 'KeyK', 'KeyL']);
 
 // Mouse camera (Pointer Lock via M / menu button, or Right-Drag on canvas) + mouse fire/aim/wheel weapon cycle.
-let mouseDx = 0, mouseDy = 0, mouseButtons = 0, wheelPulse = 0, wheelUntil = 0, rightDrag = false;
+let mouseButtons = 0, rightDrag = false;
+// The game reads the pad every other frame. It turns its camera with the square of how far the right
+// stick is past a dead zone of a third, at most by these angles from one read to the next.
+const lookRest = 43, lookRange = 84, lookMost = [0.0823, 0.0493];
+// the stick position that turns the camera at this part of its full speed, -1 to 1
+const lookAxis = (speed) => Math.abs(speed) < 0.0001 ? 128 : 128 + Math.sign(speed) * Math.round(lookRest + lookRange * Math.sqrt(Math.min(1, Math.abs(speed))));
+const lookSpeed = (value) => Math.sign(value - 128) * (Math.max(0, Math.abs(value - 128) - lookRest) / lookRange) ** 2;
+const mouseTurn = 0.0015; // radians for each step of the mouse
+// what the mouse has moved and the camera has yet to turn, and the stick that does it for two frames
+const mouseLook = { left: [0, 0], stick: [128, 128], frames: 0 };
+function moveMouse(e) {
+  const left = mouseLook.left, moved = [e.movementX || 0, (invertY ? -1 : 1) * (e.movementY || 0)];
+  // A fast swing takes the camera some time to follow, but not longer than a fifth of a second
+  for (let i = 0; i < 2; ++i) left[i] = Math.max(-6 * lookMost[i], Math.min(6 * lookMost[i], left[i] + moved[i] * mouseTurn * mouseSpeed));
+}
+function stopMouse() {
+  mouseLook.left = [0, 0];
+  mouseLook.stick = [128, 128];
+  mouseLook.frames = 0;
+}
+function stepMouse() {
+  if (mouseLook.frames > 0 && --mouseLook.frames > 0) return;
+  let moving = false;
+  for (let i = 0; i < 2; ++i) {
+    const value = lookAxis(mouseLook.left[i] / lookMost[i]);
+    mouseLook.stick[i] = value;
+    mouseLook.left[i] -= lookSpeed(value) * lookMost[i];
+    if (value !== 128) moving = true;
+  }
+  if (moving) mouseLook.frames = 2;
+}
+// Every notch of the wheel is one press of L2 or R2. Touchpads send many small steps instead.
+const wheel = { turned: 0, at: 0, notches: 0, frames: 0, button: 0 };
+function turnWheel(e) {
+  const now = performance.now(), notch = e.wheelDeltaY ? -e.wheelDeltaY / 120 : e.deltaY / (e.deltaMode ? 3 : 100);
+  if (now - wheel.at > 250 || notch * wheel.turned < 0) wheel.turned = 0;
+  wheel.at = now;
+  wheel.turned += notch;
+  const whole = Math.trunc(wheel.turned * 1.01);
+  wheel.turned -= whole;
+  if (whole * wheel.notches < 0) wheel.notches = 0;
+  wheel.notches = Math.max(-4, Math.min(4, wheel.notches + whole));
+}
+function stepWheel() {
+  if (wheel.frames > 0) --wheel.frames;
+  else if (wheel.notches) {
+    wheel.button = wheel.notches < 0 ? 1 << 8 : 1 << 9;
+    wheel.notches -= Math.sign(wheel.notches);
+    wheel.frames = 6; // three down, three up
+  }
+}
+// a guest plays without a game of its own, in some browsers on a video in place of the canvas
+let guestInput = null;
+const playing = () => Module.running || !!guestInput;
+const pictures = [canvas, document.getElementById('remote')];
+const mouseLocked = () => pictures.includes(document.pointerLockElement);
 function toggleMouseLook() {
-  if (!Module.running) return;
-  if (document.pointerLockElement === canvas) {
+  if (!playing()) return;
+  if (mouseLocked()) {
     document.exitPointerLock();
     return;
   }
-  if (!canvas.requestPointerLock) return;
+  const picture = pictures[guestRoom && !document.body.classList.contains('frames') ? 1 : 0];
+  if (!picture.requestPointerLock) return;
   try {
-    const p = canvas.requestPointerLock({ unadjustedMovement: true });
+    const p = picture.requestPointerLock({ unadjustedMovement: true });
     if (p && typeof p.catch === 'function') {
       p.catch(() => {
-        try { Promise.resolve(canvas.requestPointerLock()).catch(() => {}); } catch (e) {}
+        try { Promise.resolve(picture.requestPointerLock()).catch(() => {}); } catch (e) {}
       });
     }
   } catch (e) {
-    try { Promise.resolve(canvas.requestPointerLock()).catch(() => {}); } catch (err) {}
+    try { Promise.resolve(picture.requestPointerLock()).catch(() => {}); } catch (err) {}
   }
 }
 mouseLookBtn.addEventListener('click', () => { setMenu(false); toggleMouseLook(); });
 document.addEventListener('pointerlockchange', () => {
-  const locked = document.pointerLockElement === canvas;
+  const locked = mouseLocked();
   mouseLookBtn.textContent = locked ? 'Unlock mouse (Esc)' : 'Mouse look (M)';
-  if (!locked) { mouseButtons = 0; mouseDx = mouseDy = 0; }
+  if (!locked) { mouseButtons = 0; stopMouse(); }
 });
-canvas.addEventListener('contextmenu', (e) => { if (Module.running) e.preventDefault(); });
-canvas.addEventListener('mousedown', (e) => {
-  if (!Module.running || keyPreset !== 'modern') return;
-  if (document.pointerLockElement === canvas) {
+for (const picture of pictures) {
+  picture.addEventListener('contextmenu', (e) => { if (playing()) e.preventDefault(); });
+  picture.addEventListener('mousedown', pressMouse);
+  picture.addEventListener('wheel', (e) => {
+    if (!playing() || keyPreset !== 'modern') return;
+    e.preventDefault();
+    turnWheel(e);
+  }, { passive: false });
+}
+function pressMouse(e) {
+  if (!playing() || keyPreset !== 'modern') return;
+  if (mouseLocked()) {
     if (e.button === 0) mouseButtons |= (1 << 13); // Circle: Fire
     if (e.button === 2) mouseButtons |= (1 << 11); // R1: Aim / Handbrake
+    tapped |= mouseButtons;
+    inputChanged();
   } else if (e.button === 2) {
     rightDrag = true;
   }
-});
+}
 window.addEventListener('mouseup', (e) => {
   if (e.button === 0) mouseButtons &= ~(1 << 13);
   if (e.button === 2) { mouseButtons &= ~(1 << 11); rightDrag = false; }
+  inputChanged();
 });
 window.addEventListener('mousemove', (e) => {
-  if (!Module.running || keyPreset !== 'modern') return;
-  if (document.pointerLockElement === canvas || rightDrag) {
-    mouseDx += e.movementX || 0;
-    mouseDy += e.movementY || 0;
+  if (!playing() || keyPreset !== 'modern') return;
+  if (mouseLocked() || rightDrag) {
+    moveMouse(e);
   }
 });
-canvas.addEventListener('wheel', (e) => {
-  if (!Module.running || keyPreset !== 'modern') return;
-  e.preventDefault();
-  wheelPulse = e.deltaY < 0 ? (1 << 8) : (1 << 9); // L2 / R2 weapon cycle
-  wheelUntil = performance.now() + 90;
-}, { passive: false });
 
 window.addEventListener('keydown', (e) => {
   if (e.target && (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT')) return;
   // while the launcher or a window is up, Enter and Space must still press its buttons
   if (document.getElementById('overlay') || !savesModal.hidden || !controlsModal.hidden || haltReason) return;
-  if (e.code === 'KeyM' && !e.repeat && keyPreset === 'modern' && Module.running) {
+  if (e.code === 'KeyM' && !e.repeat && keyPreset === 'modern' && playing()) {
     e.preventDefault();
     toggleMouseLook();
     return;
@@ -1951,25 +2024,29 @@ window.addEventListener('keydown', (e) => {
   const sk = keyPreset === 'modern' ? modernStickKeys : classicStickKeys;
   if (e.code in km || sk.has(e.code)) {
     keys.add(e.code);
+    if (e.code in km) tapped |= 1 << km[e.code];
     e.preventDefault();
+    if (!e.repeat) inputChanged();
   }
 });
-window.addEventListener('keyup', (e) => { keys.delete(e.code); });
-window.addEventListener('blur', () => { keys.clear(); mouseButtons = 0; rightDrag = false; });
+window.addEventListener('keyup', (e) => { if (keys.delete(e.code)) inputChanged(); });
+window.addEventListener('blur', () => { keys.clear(); tapped = mouseButtons = 0; rightDrag = false; stopMouse(); inputChanged(); });
 
 const padButtons = [[0, 14], [1, 13], [2, 15], [3, 12], [4, 10], [5, 11], [6, 8], [7, 9], [8, 0], [9, 3], [10, 1], [11, 2],
                     [12, 4], [13, 6], [14, 7], [15, 5]];
 const axis = (v) => Math.max(0, Math.min(255, Math.round((v + 1) * 127.5)));
-function radialDeadzone(x, y, dz) {
-  const len = Math.hypot(x, y);
-  if (len <= dz) return [0, 0];
-  const scale = Math.min(1, (len - dz) / (1 - dz)) / len;
-  return [x * scale, y * scale];
+// Games have a dead zone of their own, made for the worn sticks of the time, so this one only keeps a resting
+// stick still. The sticks of a DualShock 2 read full well before they reach the rim, today's hardly in the corners.
+function stickAxes(x, y) {
+  return Math.hypot(x, y) > 0.1 ? [axis(x * 1.33), axis(y * 1.33)] : [128, 128];
 }
 // the keyboard and touch controls are player 1 along with the first gamepad, a second gamepad is player 2
-const players = [0, 1].map(() => ({ plugged: false, pad: -1, pressure: '', strong: 0, weak: 0, rumbleAt: 0 }));
+const players = [0, 1].map(() => ({ plugged: false, pad: -1, pressure: '', strong: 0, weak: 0, rumbleAt: 0, down: 0, hold: new Uint8Array(16), force: new Uint8Array(16).fill(255) }));
+// A press shorter than the time between two reads of the pad would be lost: each lasts three frames at least.
+const shortestPress = 3;
 const motorStrength = (v) => v < 16 ? 0 : Math.sqrt(v / 255);
-function pollPlayer(port, gamepad, own) {
+// frame: a frame has passed since the last call, rather than something was pressed
+function pollPlayer(port, gamepad, own, frame) {
   const player = players[port];
   const plugged = port === 0 || !!gamepad;
   if (plugged !== player.plugged) {
@@ -1980,9 +2057,13 @@ function pollPlayer(port, gamepad, own) {
   let buttons = 0, lx = 128, ly = 128, rx = 128, ry = 128;
   const pressure = new Array(16).fill(255);
   if (own) {
-    buttons |= touchPad.buttons | mouseButtons;
-    if (wheelPulse && performance.now() < wheelUntil) buttons |= wheelPulse;
-    else wheelPulse = 0;
+    if (frame) {
+      stepMouse();
+      stepWheel();
+    }
+    buttons |= touchPad.buttons | mouseButtons | tapped;
+    tapped = 0;
+    if (wheel.frames > 3) buttons |= wheel.button;
     const km = keyPreset === 'modern' ? modernKeyMap : classicKeyMap;
     for (const k of keys) if (k in km) buttons |= 1 << km[k];
     if (keyPreset === 'modern') {
@@ -1994,16 +2075,8 @@ function pollPlayer(port, gamepad, own) {
       if (keys.has('KeyL')) rx = 255;
       if (keys.has('KeyI')) ry = invertY ? 255 : 0;
       if (keys.has('KeyK')) ry = invertY ? 0 : 255;
-      if (mouseDx !== 0 || mouseDy !== 0) {
-        const mx = Math.max(-1, Math.min(1, mouseDx / 18));
-        const my = Math.max(-1, Math.min(1, (invertY ? -mouseDy : mouseDy) / 18));
-        if (rx === 128) rx = axis(mx);
-        if (ry === 128) ry = axis(my);
-        mouseDx *= 0.35;
-        mouseDy *= 0.35;
-        if (Math.abs(mouseDx) < 0.4) mouseDx = 0;
-        if (Math.abs(mouseDy) < 0.4) mouseDy = 0;
-      }
+      if (rx === 128) rx = mouseLook.stick[0];
+      if (ry === 128) ry = mouseLook.stick[1];
     } else {
       if (keys.has('KeyJ')) lx = 0;
       if (keys.has('KeyL')) lx = 255;
@@ -2011,12 +2084,11 @@ function pollPlayer(port, gamepad, own) {
       if (keys.has('KeyK')) ly = 255;
     }
     if (touchPad.stick) {
-      lx = axis(touchPad.x);
-      ly = axis(touchPad.y);
+      [lx, ly] = stickAxes(touchPad.x, touchPad.y);
     }
-    if (touchLook && Math.hypot(touchLook.x, touchLook.y) > 0.15) {
-      rx = axis(touchLook.x);
-      ry = axis(invertY ? -touchLook.y : touchLook.y);
+    if (touchLook && (touchLook.x || touchLook.y)) {
+      rx = lookAxis(touchLook.x);
+      ry = lookAxis(invertY ? -touchLook.y : touchLook.y);
     }
   }
   const full = buttons;
@@ -2028,14 +2100,26 @@ function pollPlayer(port, gamepad, own) {
       if (!(full & (1 << bit))) pressure[bit] = Math.max(1, Math.round((b.value > 0 ? b.value : 1) * 255));
     }
     if (gamepad.axes.length >= 4) {
-      const [glx, gly] = radialDeadzone(gamepad.axes[0], gamepad.axes[1], 0.12);
-      const [grx, gry] = radialDeadzone(gamepad.axes[2], gamepad.axes[3], 0.12);
-      if (lx === 128 && glx !== 0) lx = axis(glx);
-      if (ly === 128 && gly !== 0) ly = axis(gly);
-      if (rx === 128 && grx !== 0) rx = axis(grx);
-      if (ry === 128 && gry !== 0) ry = axis(invertY ? -gry : gry);
+      const [glx, gly] = stickAxes(gamepad.axes[0], gamepad.axes[1]);
+      const [grx, gry] = stickAxes(gamepad.axes[2], invertY ? -gamepad.axes[3] : gamepad.axes[3]);
+      if (lx === 128) lx = glx;
+      if (ly === 128) ly = gly;
+      if (rx === 128) rx = grx;
+      if (ry === 128) ry = gry;
     }
   }
+  const down = buttons;
+  for (let bit = 0; bit < 16; ++bit) {
+    if (down >> bit & 1) {
+      player.force[bit] = pressure[bit];
+      if (!(player.down >> bit & 1)) player.hold[bit] = shortestPress;
+    } else if (player.hold[bit]) {
+      buttons |= 1 << bit;
+      pressure[bit] = player.force[bit];
+    }
+    if (frame && player.hold[bit]) --player.hold[bit];
+  }
+  player.down = down;
   const state = buttons + lx * 65536 + ly * 16777216 + rx * 4294967296 + ry * 1099511627776;
   if (state !== player.pad) {
     player.pad = state;
@@ -2046,6 +2130,7 @@ function pollPlayer(port, gamepad, own) {
     player.pressure = packed.join();
     Module._ps2web_pressure(port, packed[0], packed[1], packed[2], packed[3]);
   }
+  if (!frame) return;
   const rumble = Module._ps2web_rumble(port), now = performance.now();
   const strong = motorStrength(rumble >> 8), weak = rumble & 1;
   const actuator = gamepad && gamepad.vibrationActuator;
@@ -2059,13 +2144,14 @@ function pollPlayer(port, gamepad, own) {
 }
 // which gamepad (by its browser index) is player 1, the next connected one is player 2
 const padSelect = document.getElementById('pad');
-let padChoice = params.get('pad');
+let padChoice = params.get('pad'), padCount = 0;
 if (padChoice === null) {
   try { padChoice = localStorage.getItem('ps2web-pad'); } catch (e) {}
 }
 padChoice = padChoice || '';
 function listPads() {
   const pads = [...(navigator.getGamepads ? navigator.getGamepads() : [])].filter((pad) => pad);
+  padCount = pads.length;
   const options = [['', 'Pad: auto']].concat(pads.map((pad) => [String(pad.index), 'P1: pad ' + (pad.index + 1) + ' ' + pad.id.replace(/\s*\(.*$/, '').slice(0, 24)]));
   if (padChoice && !pads.some((pad) => String(pad.index) === padChoice)) options.push([padChoice, 'P1: pad ' + (Number(padChoice) + 1) + ' (not connected)']);
   padSelect.replaceChildren(...options.map(([value, text]) => new Option(text, value)));
@@ -2084,13 +2170,19 @@ function orderedPads() {
   if (chosen > 0) pads.unshift(pads.splice(chosen, 1)[0]);
   return pads;
 }
-function pollInput() {
+function pollInput(frame) {
   const pads = orderedPads();
-  pollPlayer(0, pads[0] || null, true);
+  pollPlayer(0, pads[0] || null, true, frame);
   // silent, but maybe only for a moment: what is gone for good closes its connection
   if (remotePlayer && performance.now() - remoteSeen > 3000) releaseRemote(remotePlayer);
-  if (!remotePlayer) pollPlayer(1, pads[1] || null, false);
+  if (!remotePlayer) pollPlayer(1, pads[1] || null, false, frame);
 }
+// The game is told of a press at once, not at the next frame. Gamepads have to be asked.
+function inputChanged() {
+  if (guestInput) guestInput();
+  else if (Module.running) pollInput(false);
+}
+setInterval(() => { if (padCount && !document.hidden) inputChanged(); }, 4);
 
 const rtcConfig = { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -2343,13 +2435,25 @@ async function startGuest() {
     else if (pc.connectionState === 'disconnected') statusEl.textContent = 'The connection to the host is interrupted…';
     else if (pc.connectionState === 'closed') statusEl.textContent = 'Lost the host.';
   });
-  const report = () => { if (channel && channel.readyState === 'open') channel.send(JSON.stringify(sent)); };
-  const send = () => {
-    pollPlayer(0, orderedPads()[0] || null, true);
-    report();
-    requestAnimationFrame(send);
+  let reported = '';
+  const report = () => {
+    reported = JSON.stringify(sent);
+    if (channel && channel.readyState === 'open') channel.send(reported);
   };
-  requestAnimationFrame(send);
+  // Presses and the mouse are timed in the frames of the host's game, whatever pace this screen has
+  const hostFrame = 1000 / 59.94;
+  let framed = performance.now();
+  setInterval(() => {
+    const now = performance.now();
+    if (document.hidden || now - framed < hostFrame) return;
+    framed = Math.max(framed + hostFrame, now - hostFrame);
+    pollPlayer(0, orderedPads()[0] || null, true, true);
+    report();
+  }, 4);
+  guestInput = () => {
+    pollPlayer(0, orderedPads()[0] || null, true, false);
+    if (JSON.stringify(sent) !== reported) report();
+  };
   // a tab in the background draws no frames: let go of everything, but stay in the game
   const away = () => {
     if (!document.hidden) return;
@@ -2571,6 +2675,7 @@ var Module = {
     Module.exeRecord = readExeRecord();
     Module.runtimeReady = true;
     refreshLauncher();
+    warmUp();
   },
   preRun: [() => {
     if (!Module.noCard) {
@@ -2628,7 +2733,7 @@ var Module = {
   audioQueuedMs: () => Module._ps2web_audio_queued_ms(),
   ps2CardSaved: () => { if (!cardImport) storeCard(); },
   onFrame: () => {
-    pollInput();
+    pollInput(true);
     ++frames;
     fresh = true;
     const now = performance.now();
@@ -2655,6 +2760,25 @@ var Module = {
   },
   noInitialRun: true,
 };
+
+// Browsers run a function in a slow form until it has been called often, and optimize it then. For a whole game
+// that takes half a minute of play at half speed. The build lists the functions the game spends its time in, so
+// they are called often now, in a way that does nothing, and optimized while the player still picks a disc.
+async function warmUp() {
+  let list;
+  // the lines that begin with "draw" are for the renderer
+  try { list = FS.readFile('/game/hot.txt', { encoding: 'utf8' }).split(/\s*\n/).filter((line) => /^[0-9A-F]+$/.test(line)); } catch (e) { return; }
+  if (params.has('nowarm')) return;
+  // a small device has neither the memory nor the cores for those of places it may never go to
+  if (isIOS || navigator.deviceMemory < 4) list.length = Math.min(list.length, 300);
+  let slice = performance.now();
+  for (const address of list) {
+    Module._ps2web_warm(parseInt(address, 16), 1000);
+    if (performance.now() - slice < 6) continue;
+    await new Promise((resolve) => setTimeout(resolve, 4));
+    slice = performance.now();
+  }
+}
 
 function showGpuBadge(info) {
   if (missing.length) return; // the badge already says why the game cannot start
