@@ -7,7 +7,7 @@
 #include "ps2/state.hpp"
 
 #include <cstdio>
-#include <ctime>
+#include <cstring>
 #include <vector>
 
 namespace ps2::iop::kernel {
@@ -16,8 +16,6 @@ namespace {
 
 std::uint32_t ee32(std::uint32_t a) { return load<std::uint32_t>(ps2::g_ram + (a & (ps2::kRamSize - 1))); }
 void set_ee32(std::uint32_t a, std::uint32_t v) { store<std::uint32_t>(ps2::g_ram + (a & (ps2::kRamSize - 1)), v); }
-
-std::uint8_t bcd(int v) { return static_cast<std::uint8_t>(((v / 10) << 4) | (v % 10)); }
 
 bool g_streaming = false;
 std::uint32_t g_stream_pos = 0;
@@ -64,18 +62,9 @@ void install_cdvdfsv() {
     sif::register_hle_server(0x80000593u, [](std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size) {
         switch (method) {
         case 0x01: {
-            const std::time_t t = std::time(nullptr);
-            const std::tm *tm = std::gmtime(&t);
+            const std::array<std::uint8_t, 8> clock = read_clock();
             set_ee32(ret, 1);
-            std::uint8_t *clock = ps2::g_ram + ret + 4;
-            clock[0] = 0;
-            clock[1] = bcd(tm->tm_sec);
-            clock[2] = bcd(tm->tm_min);
-            clock[3] = bcd((tm->tm_hour + 9) % 24);
-            clock[4] = 0;
-            clock[5] = bcd(tm->tm_mday);
-            clock[6] = bcd(tm->tm_mon + 1);
-            clock[7] = bcd(tm->tm_year % 100);
+            std::memcpy(ps2::g_ram + ret + 4, clock.data(), clock.size());
             break;
         }
         case 0x03: set_ee32(ret, 0x14); break;

@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <map>
 #include <vector>
@@ -107,6 +108,18 @@ int lowest_free(const Map &map, int limit, int first = 1) {
     for (int id = first; id < limit; ++id)
         if (!map.count(id)) return id;
     return -1;
+}
+
+// The console's system settings, which games ask for the language and for the time zone to show
+// their dates in: English, and the zone of this computer, with daylight saving time counted in.
+std::uint32_t system_settings() {
+    const std::time_t now = std::time(nullptr);
+    const int summer = std::localtime(&now)->tm_isdst;
+    std::tm utc = *std::gmtime(&now);
+    utc.tm_isdst = summer;
+    const auto east = static_cast<std::int32_t>(std::difftime(now, std::mktime(&utc)) / 60.0);
+    constexpr std::uint32_t kScreen = 1, kNotJapanese = 4, kVersion = 13, kLanguage = 16, kZone = 21;
+    return (g_options.widescreen ? 2u << kScreen : 0u) | 1u << kNotJapanese | 1u << kVersion | 1u << kLanguage | static_cast<std::uint32_t>(east) << kZone;
 }
 
 std::uint32_t arg(const Cpu &c, int i) { return c.r[4 + i].w[0]; }
@@ -397,7 +410,7 @@ void reset() {
     g_next_handler = 1;
     g_in_handler = g_reschedule = false;
     g_pending_alarms.clear();
-    g_osd_config = g_options.widescreen ? 2u << 1 : 0u;
+    g_osd_config = system_settings();
     std::memset(g_ram + kSyscallTable, 0, 0x400);
 }
 

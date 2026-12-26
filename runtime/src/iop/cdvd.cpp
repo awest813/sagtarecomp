@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <map>
 #include <memory>
@@ -31,8 +32,6 @@ struct CdState {
     std::uint32_t error = 0;
     std::vector<int> sync_waiters;
 } g_cd;
-
-std::uint8_t bcd(int v) { return static_cast<std::uint8_t>(((v / 10) << 4) | (v % 10)); }
 
 constexpr std::uint32_t kCdFuncRead = 1, kCdFuncSeek = 4;
 
@@ -134,17 +133,8 @@ void install_cdvd() {
         c.r[2] = 1;
     });
     def("cdvdman", 24, "sceCdReadClock", [](Cpu &c) {
-        const std::time_t t = std::time(nullptr);
-        const std::tm *tm = std::gmtime(&t);
-        const std::uint32_t p = arg(c, 0);
-        write8(p + 0, 0);
-        write8(p + 1, bcd(tm->tm_sec));
-        write8(p + 2, bcd(tm->tm_min));
-        write8(p + 3, bcd((tm->tm_hour + 9) % 24));
-        write8(p + 4, 0);
-        write8(p + 5, bcd(tm->tm_mday));
-        write8(p + 6, bcd(tm->tm_mon + 1));
-        write8(p + 7, bcd(tm->tm_year % 100));
+        const std::array<std::uint8_t, 8> clock = read_clock();
+        for (std::uint32_t i = 0; i < clock.size(); ++i) write8(arg(c, 0) + i, clock[i]);
         c.r[2] = 1;
     });
     def("cdvdman", 28, "sceCdStatus", [](Cpu &c) { c.r[2] = g_cd.busy ? 0x06u : 0x0Au; });
@@ -187,6 +177,19 @@ std::int32_t load_module(const std::string &path, const std::string &args, std::
 }
 
 namespace ps2::iop::kernel {
+
+std::array<std::uint8_t, 8> clock_at(std::time_t t) {
+    t += 9 * 3600;
+    const std::tm *tm = std::gmtime(&t);
+    const auto bcd = [](int v) { return static_cast<std::uint8_t>(((v / 10) << 4) | (v % 10)); };
+    return {0, bcd(tm->tm_sec), bcd(tm->tm_min), bcd(tm->tm_hour), 0, bcd(tm->tm_mday), bcd(tm->tm_mon + 1), bcd(tm->tm_year % 100)};
+}
+
+std::array<std::uint8_t, 8> read_clock() {
+    // A set time makes runs repeat exactly
+    static const char *const set = std::getenv("PS2_CLOCK");
+    return clock_at(set ? static_cast<std::time_t>(std::strtoll(set, nullptr, 10)) : std::time(nullptr));
+}
 
 void cdvd_state(ps2::state::Stream &s) {
     s.tag("cdvd");

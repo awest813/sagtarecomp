@@ -1,11 +1,13 @@
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
+#include "ps2/state.hpp"
 #include "ps2/state_request.hpp"
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
 
 #include <emscripten.h>
 #include <emscripten/threading.h>
+#include <malloc.h>
 #include <pthread.h>
 #include <unistd.h>
 
@@ -16,13 +18,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 void register_generated_code();
 void register_generated_vu();
 
-EM_JS_DEPS(ps2web, "$stringToNewUTF8,$UTF8ToString");
+EM_JS_DEPS(ps2web, "$stringToNewUTF8,$UTF8ToString,$PThread");
 
 EM_JS(void, ps2web_fetch, (const char *url, double offset, int size, void *out, std::atomic<std::uint32_t> *state), {
     const finish = (value) => {
@@ -634,12 +637,120 @@ extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_resize(int width, int height) {
     ps2::resize_window(static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
 }
 
+// A state is larger than what the heap has to spare, and copying it on the page's
+// thread would hold up the picture. The emulation's thread collects it in an array
+// of its own and hands that over whole. False where the browser has no memory for it.
+EM_JS(int, ps2web_state_begin, (), {
+    try {
+        Module.stateOut = new Uint8Array(Module.stateRoom || 47 << 20);
+    } catch (e) {
+        return 0;
+    }
+    Module.stateAt = 0;
+    return 1;
+});
+EM_JS(int, ps2web_state_bytes, (const void *from, int size), {
+    const need = Module.stateAt + size;
+    if (need > Module.stateOut.length) {
+        try {
+            const more = new Uint8Array(need + (need >> 3));
+            more.set(Module.stateOut.subarray(0, Module.stateAt));
+            Module.stateOut = more;
+            Module.stateRoom = more.length;
+        } catch (e) {
+            return 0;
+        }
+    }
+    Module.stateOut.set(HEAPU8.subarray(from, from + size), Module.stateAt);
+    Module.stateAt = need;
+    return 1;
+});
+EM_JS(void, ps2web_state_end, (int whole), {
+    if (whole) postMessage({ps2State: Module.stateOut.buffer, size: Module.stateAt}, [Module.stateOut.buffer]);
+    Module.stateOut = null;
+});
+// Listens to the emulation's thread for what ps2web_state_end sends
+EM_JS(void, ps2web_hear_states, (pthread_t thread), {
+    PThread.pthreads[thread].addEventListener('message', (e) => {
+        if (e.data && e.data.ps2State && Module.onStateSaved) Module.onStateSaved(new Uint8Array(e.data.ps2State, 0, e.data.size));
+    });
+});
+
+class PageStream : public ps2::state::Stream {
+public:
+    PageStream() : Stream(true) {}
+    void bytes(void *data, std::size_t size) override {
+        if (!size) return;
+        if (!begun_) {
+            need(ps2web_state_begin());
+            begun_ = true;
+            owner_ = pthread_self();
+        }
+        if (!pthread_equal(pthread_self(), owner_)) {
+            // The graphics write theirs on the page's thread, which has no part of the array, while the owner waits
+            const auto *from = static_cast<const std::uint8_t *>(data);
+            if (visitor_.empty()) visitor_.reserve(5u << 20);
+            visitor_.insert(visitor_.end(), from, from + size);
+            return;
+        }
+        if (!visitor_.empty() || used_ + size > sizeof buffer_) flush();
+        if (size > sizeof buffer_) {
+            need(ps2web_state_bytes(data, static_cast<int>(size)));
+            return;
+        }
+        std::memcpy(buffer_ + used_, data, size);
+        used_ += size;
+    }
+    // Hands over what was written, if it is whole, and says whether it did
+    bool end(bool whole) {
+        try {
+            if (whole) flush();
+        } catch (const std::exception &) {
+            whole = false;
+        }
+        if (begun_) ps2web_state_end(whole);
+        whole = whole && begun_;
+        begun_ = false;
+        used_ = 0;
+        visitor_ = {};
+        return whole;
+    }
+
+private:
+    static void need(int done) {
+        if (!done) throw std::runtime_error("no memory");
+    }
+    void flush() {
+        if (used_) need(ps2web_state_bytes(buffer_, static_cast<int>(used_)));
+        used_ = 0;
+        if (!visitor_.empty()) need(ps2web_state_bytes(visitor_.data(), static_cast<int>(visitor_.size())));
+        visitor_ = {};
+    }
+
+    bool begun_ = false;
+    pthread_t owner_{};
+    std::vector<std::uint8_t> visitor_;
+    std::size_t used_ = 0;
+    std::uint8_t buffer_[65536];
+};
+
+PageStream g_page_stream;
+
 extern "C" EMSCRIPTEN_KEEPALIVE int ps2web_quick_state(int loading) {
-    return ps2::request_state_operation(loading != 0, "/quicksave.state", [](bool load, bool success) {
-        MAIN_THREAD_ASYNC_EM_ASM({
-            if (Module.onQuickState) Module.onQuickState(!!$0, !!$1);
-        }, load, success);
-    }) ? 1 : 0;
+    static const auto complete = [](bool load, bool success) {
+        if (!load) success = g_page_stream.end(success);
+        if (load || !success)
+            MAIN_THREAD_ASYNC_EM_ASM({
+                if (Module.onQuickState) Module.onQuickState(!!$0, !!$1);
+            }, load, success);
+    };
+    return (loading ? ps2::request_state_operation(true, "/quicksave.state", complete) : ps2::request_state_save(g_page_stream, complete)) ? 1 : 0;
+}
+
+// How much of the heap, which cannot grow, has ever been in use, and how much is now (slow)
+extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_heap_mb(int now) {
+    const double bytes = now ? static_cast<double>(static_cast<std::uint32_t>(mallinfo().uordblks)) : static_cast<double>(reinterpret_cast<std::uintptr_t>(sbrk(0)));
+    return bytes / 1048576.0;
 }
 
 std::atomic<bool> g_streaming{false};
@@ -905,6 +1016,7 @@ bool start_game() {
         std::fprintf(stderr, "[web] cannot start the emulation thread\n");
         return false;
     }
+    ps2web_hear_states(thread);
     g_surface = surface;
     g_copy = copy;
     return true;

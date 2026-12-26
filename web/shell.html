@@ -32,7 +32,7 @@
   button { background: #2a3a55; color: #fff; border: 0; padding: 4px 9px; border-radius: 4px; cursor: pointer; font: inherit; font-size: 12px; }
   button:hover:not(:disabled) { filter: brightness(1.12); }
   button:disabled { opacity: 0.45; cursor: not-allowed; }
-  #aa-label, #sharpen-label, #smooth-label, #invert-label, #mouse-speed-label, #stats-label { display: flex; align-items: center; gap: 6px; color: #9ad; white-space: nowrap; }
+  #aa-label, #sharpen-label, #smooth-label, #invert-label, #mouse-speed-label, #autosave-label, #stats-label { display: flex; align-items: center; gap: 6px; color: #9ad; white-space: nowrap; }
   .vol-wrap { display: inline-flex; align-items: center; gap: 4px; color: #cfd6e4; }
   .vol-wrap input[type=range] { width: 58px; accent-color: var(--accent); cursor: pointer; }
   #mute-btn { padding: 4px 8px; min-width: 32px; background: #1e2738; }
@@ -283,6 +283,7 @@
   <button id="save-state" class="host-only" type="button" disabled title="Quick save to Slot 0 (F5)">Quick save (F5)</button>
   <button id="load-state" class="host-only" type="button" disabled title="Quick load from Slot 0 (F8)">Quick load (F8)</button>
   <button id="manage-saves" class="host-only" type="button" disabled title="Open 4-slot Save Manager &amp; PS2 Memory Card">Manage saves…</button>
+  <label id="autosave-label" class="host-only" title="Saves the game every five minutes, and when you leave the tab, in a slot of its own"><input id="autosave" type="checkbox" checked> Autosave</label>
   <input id="import-state-file" type="file" accept=".state" hidden>
   <input id="import-file" type="file" accept=".ps2" hidden>
   <div class="menu-sec">Controls</div>
@@ -1186,7 +1187,7 @@ aspectSelect.addEventListener('change', async () => {
   if (typeof rebuildArgs === 'function') rebuildArgs();
 });
 
-// Multi-slot save manager (Quick Save + Slots 1-3) kept in IndexedDB.
+// Multi-slot save manager (Quick Save, Slots 1-3 and the autosave) kept in IndexedDB.
 // Slot 0 uses the original key for full backwards compatibility with existing quick saves.
 const saveStateButton = document.getElementById('save-state');
 const loadStateButton = document.getElementById('load-state');
@@ -1197,7 +1198,7 @@ const slotListEl = document.getElementById('slot-list');
 const importStateInput = document.getElementById('import-state-file');
 const STATE_FILE = '/quicksave.state';
 const STATE_VERSION = 8;  // kStateVersion in runtime/src/system.cpp
-const SLOT_NAMES = ['Quick Save (F5 / F8)', 'Slot 1', 'Slot 2', 'Slot 3'];
+const SLOT_NAMES = ['Quick Save (F5 / F8)', 'Slot 1', 'Slot 2', 'Slot 3', 'Autosave'], AUTO_SLOT = 4;
 let stateBusy = false, statePending = null, importTargetSlot = 0;
 
 function stateKey() {
@@ -1272,18 +1273,29 @@ async function readSave(slot) {
   return record;
 }
 
+// The canvas can only be read right after a picture has been drawn on it: at any other moment it may be black
 function captureThumb() {
-  try {
-    if (!canvas.width || !canvas.height) return '';
-    const off = document.createElement('canvas');
-    off.width = 240;
-    off.height = 168;
-    const ctx = off.getContext('2d');
-    ctx.drawImage(canvas, 0, 0, off.width, off.height);
-    return off.toDataURL('image/jpeg', 0.72);
-  } catch (e) {
-    return '';
-  }
+  return new Promise((resolve) => {
+    const before = Module.onFrame;
+    const done = (picture) => {
+      Module.onFrame = before;
+      clearTimeout(late);
+      resolve(picture);
+    };
+    const late = setTimeout(done, 1000, null);
+    Module.onFrame = () => {
+      const picture = document.createElement('canvas');
+      picture.width = 240;
+      picture.height = 168;
+      try {
+        picture.getContext('2d').drawImage(canvas, 0, 0, picture.width, picture.height);
+        done(picture);
+      } catch (e) {
+        done(null);
+      }
+      if (before) before();
+    };
+  });
 }
 
 // Why a file cannot be a saved game of this player, or '' when it can
@@ -1324,30 +1336,96 @@ function setStateBusy(busy) {
   saveStateButton.disabled = loadStateButton.disabled = savesBtn.disabled = manageSavesBtn.disabled = off;
 }
 
+// Checking and storing 46 MB would hold up the picture for some frames, so a thread of its own does it.
+function saver() {
+  self.onmessage = async ({ data: { key, record } }) => {
+    try {
+      const { bytes } = record, spare = bytes.length < bytes.buffer.byteLength;
+      if (spare) record.bytes = bytes.buffer.transfer ? new Uint8Array(bytes.buffer.transfer(bytes.length)) : bytes.slice();
+      record.digest = await stateDigest(record.bytes);
+      await withSlots('readwrite', (store) => {
+        store.put(record, key);
+        store.put(slotInfo(record), key + '#info');
+        return () => undefined;
+      });
+      self.postMessage({});
+    } catch (error) {
+      self.postMessage({ name: error.name, message: error.message });
+    }
+  };
+}
+let saverThread = null;
+function storeSave(slot, record) {
+  if (!saverThread) {
+    const source = withSlots + '\n' + stateDigest + '\nconst slotInfo = ' + slotInfo + ';\n(' + saver + ')();';
+    saverThread = new Worker(URL.createObjectURL(new Blob([source], { type: 'application/javascript' })));
+  }
+  return new Promise((resolve, reject) => {
+    saverThread.onmessage = ({ data }) => (data.name ? reject(data) : resolve());
+    saverThread.onerror = (e) => {
+      saverThread = null;
+      reject(new Error(e.message || 'The save could not be stored.'));
+    };
+    saverThread.postMessage({ key: slotKey(slot), record }, [record.bytes.buffer]);
+  });
+}
+
+let nothingLostAt = 0; // when the game was last started, saved or loaded
+let autosaving = null;
 async function saveState(slot = 0) {
+  const quiet = slot === AUTO_SLOT;
+  if (!quiet) await autosaving; // F5 in that moment must not be lost
   if (stateBusy || !Module.running) return false;
   setStateBusy(true);
-  note('Saving ' + SLOT_NAMES[slot] + '…');
+  if (!quiet) note('Saving ' + SLOT_NAMES[slot] + '…');
+  const before = nothingLostAt;
+  let stored = null;
   try {
-    const thumb = captureThumb();
-    await requestState(false);
-    const bytes = FS.readFile(STATE_FILE);
-    const record = { bytes, digest: await stateDigest(bytes), savedAt: Date.now(), scale, thumb };
-    await stateSlot(slot, record);
-    keepStorage();
-    note('Saved ' + SLOT_NAMES[slot] + ' · ' + new Date(record.savedAt).toLocaleTimeString());
+    const picture = captureThumb();
+    nothingLostAt = performance.now();
+    const record = { bytes: await requestState(false), savedAt: Date.now(), scale };
+    const thumb = await picture;
+    record.thumb = thumb ? thumb.toDataURL('image/jpeg', 0.72) : '';
+    stored = storeSave(slot, record);
+    await stored;
+    if (!quiet) {
+      keepStorage();
+      note('Saved ' + SLOT_NAMES[slot] + ' · ' + new Date(record.savedAt).toLocaleTimeString());
+    }
     if (!savesModal.hidden) renderSaveSlots();
     return true;
   } catch (error) {
-    note(storageProblem(error));
+    if (!quiet) {
+      nothingLostAt = before;
+      note(storageProblem(error));
+    } else if (stored) {
+      autosaveFailed = true;
+      note('Autosave is off until you reload the page. ' + storageProblem(error));
+    }
     return false;
   } finally {
-    try { FS.unlink(STATE_FILE); } catch (e) {}
     setStateBusy(false);
   }
 }
 
+// A crash, a closed tab or a browser short of memory would otherwise cost all there was since the last save
+const autosaveInput = document.getElementById('autosave');
+let autosaveFailed = false;
+try { autosaveInput.checked = localStorage.getItem('ps2web-autosave') !== '0'; } catch (e) {}
+autosaveInput.addEventListener('change', () => {
+  autosaveFailed = false;
+  try { localStorage.setItem('ps2web-autosave', autosaveInput.checked ? '1' : '0'); } catch (e) {}
+});
+const autosaveMinutes = Number(params.get('autosave')) || 5;
+function autosave(minutes) {
+  if (!Module.running || stateBusy || autosaveFailed || !autosaveInput.checked) return;
+  if (performance.now() - nothingLostAt >= minutes * 60000) autosaving = saveState(AUTO_SLOT);
+}
+setInterval(() => { if (!document.hidden) autosave(autosaveMinutes); }, 5000);
+document.addEventListener('visibilitychange', () => { if (document.hidden) autosave(Math.min(1, autosaveMinutes)); });
+
 async function loadState(slot = 0) {
+  await autosaving;
   if (stateBusy || !Module.running) return;
   setStateBusy(true);
   note('Loading ' + SLOT_NAMES[slot] + '…');
@@ -1355,6 +1433,7 @@ async function loadState(slot = 0) {
     const record = await readSave(slot);
     FS.writeFile(STATE_FILE, record.bytes);
     await requestState(true);
+    nothingLostAt = performance.now();
     savesModal.hidden = true;
     setMenu(false);
     note('Loaded ' + SLOT_NAMES[slot]);
@@ -1433,10 +1512,10 @@ async function renderSaveSlots() {
       b.addEventListener('click', fn);
       btns.appendChild(b);
     };
-    mk('Save', () => saveState(i), stateBusy || !Module.running);
+    if (i !== AUTO_SLOT) mk('Save', () => saveState(i), stateBusy || !Module.running);
     mk('Load', () => loadState(i), !rec || stateBusy || !Module.running);
     mk('Export', () => exportState(i), !rec);
-    mk('Import', () => { importTargetSlot = i; importStateInput.click(); }, false);
+    if (i !== AUTO_SLOT) mk('Import', () => { importTargetSlot = i; importStateInput.click(); }, false);
     if (rec) mk('×', () => deleteState(i), false, 'btn-danger');
     card.appendChild(btns);
     slotListEl.appendChild(card);
@@ -2641,6 +2720,12 @@ var Module = {
     if (wakeLock) wakeLock.release().catch(() => {});
     if (document.pointerLockElement) document.exitPointerLock();
   },
+  onStateSaved: (bytes) => {
+    if (!statePending || statePending.loading) return;
+    const { resolve } = statePending;
+    statePending = null;
+    resolve(bytes);
+  },
   onQuickState: (loading, success) => {
     if (!statePending || statePending.loading !== loading) return;
     const { resolve, reject } = statePending;
@@ -2739,7 +2824,7 @@ var Module = {
     const now = performance.now();
     if (now - last >= 1000) {
       const gpu = Module._ps2web_gpu_ms();
-      const memory = (Module.HEAPU8.length / 1048576).toFixed(0);
+      const memory = Module._ps2web_heap_mb(0).toFixed(0) + '/' + (Module.HEAPU8.length / 1048576).toFixed(0);
       const emuIdle = Module._ps2web_idle_ms(0), renderIdle = Module._ps2web_idle_ms(1), vuIdle = Module._ps2web_idle_ms(2), span = now - last;
       const interpreted = Module._ps2web_vu_interpreted();
       statsEl.textContent = 'f' + Module._ps2web_frames() + ' · ' + (frames * 1000 / span).toFixed(1) + ' fps (' + (shown * 1000 / span).toFixed(0) + ') · GPU ' + ((gpu - lastGpu) / span * 100).toFixed(0) +
@@ -2896,7 +2981,7 @@ async function refreshLauncherSaves() {
   });
   latestBrowserSave = best ? { rec: best, idx: bestIdx } : null;
   if (latestBrowserSave) {
-    lResumeTitle.textContent = 'Continue from ' + (bestIdx ? 'Slot ' + bestIdx : 'your quick save');
+    lResumeTitle.textContent = 'Continue from ' + (bestIdx === AUTO_SLOT ? 'the autosave' : bestIdx ? 'Slot ' + bestIdx : 'your quick save');
     lResumeMeta.textContent = 'Saved ' + timeAgo(best.savedAt) + (best.scale && best.scale !== scale ? ' · at ' + best.scale + '× resolution' : '');
     lResumeMeta.title = new Date(best.savedAt).toLocaleString();
     if (best.thumb) {
@@ -3289,6 +3374,7 @@ async function launchGame(overrideStateUrl) {
   noteTimer = 0;
   statusEl.textContent = 'Running, ' + Module.gpuInfo;
   Module.running = true;
+  nothingLostAt = performance.now();
   acquireWakeLock();
   setStateBusy(false);
   inviteButton.disabled = !audio;

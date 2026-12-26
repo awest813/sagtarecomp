@@ -2,7 +2,9 @@
 
 #include "iop.hpp"
 
+#include <array>
 #include <cstdint>
+#include <ctime>
 #include <functional>
 #include <map>
 #include <string>
@@ -49,6 +51,10 @@ bool switch_pending();
 
 std::uint64_t now();
 std::uint64_t usec_to_cycles(std::uint64_t usec);
+// What the drive's clock says at t, as sceCdReadClock gives it: status, second, minute, hour,
+// nothing, day, month and year in BCD. It runs on Japanese time wherever the console is.
+std::array<std::uint8_t, 8> clock_at(std::time_t t);
+std::array<std::uint8_t, 8> read_clock();
 void schedule(std::uint64_t at, std::function<void()> action);
 
 enum JobKind : std::uint32_t {

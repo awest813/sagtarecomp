@@ -63,6 +63,7 @@ bool g_resumed = false;
 std::atomic<int> g_state_operation{0};
 std::mutex g_state_mutex;
 std::string g_state_path;
+state::Stream *g_state_stream = nullptr; // where to save instead of there
 void (*g_state_complete)(bool, bool) = nullptr;
 
 std::atomic<std::uint32_t> g_video_options{4};
@@ -292,8 +293,18 @@ bool request_state_operation(bool loading, const char *path, void (*complete)(bo
     std::lock_guard<std::mutex> lock(g_state_mutex);
     if (g_state_operation.load(std::memory_order_acquire)) return false;
     g_state_path = path;
+    g_state_stream = nullptr;
     g_state_complete = complete;
     g_state_operation.store(loading ? 2 : 1, std::memory_order_release);
+    return true;
+}
+
+bool request_state_save(state::Stream &to, void (*complete)(bool, bool)) {
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    if (g_state_operation.load(std::memory_order_acquire)) return false;
+    g_state_stream = &to;
+    g_state_complete = complete;
+    g_state_operation.store(1, std::memory_order_release);
     return true;
 }
 
@@ -358,6 +369,20 @@ void machine_state(state::Stream &s) {
     iop::state(s);
     sif::state(s);
     s.tag("end");
+}
+
+}
+
+namespace {
+
+bool save_state(state::Stream &to) {
+    try {
+        machine_state(to);
+        return true;
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "[state] cannot save: %s\n", e.what());
+        return false;
+    }
 }
 
 }
@@ -503,7 +528,7 @@ int run() {
             // Request fields stay immutable until completion; never serialize
             // from the browser thread while the emulated CPUs are running.
             const bool loading = operation == 2;
-            const bool success = loading ? load_state(g_state_path) : save_state(g_state_path);
+            const bool success = loading ? load_state(g_state_path) : g_state_stream ? save_state(*g_state_stream) : save_state(g_state_path);
             const auto complete = g_state_complete;
             g_state_operation.store(0, std::memory_order_release);
             if (complete) complete(loading, success);
